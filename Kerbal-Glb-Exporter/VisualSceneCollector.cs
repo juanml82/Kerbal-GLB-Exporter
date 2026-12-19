@@ -986,6 +986,25 @@ namespace Kerbal_Glb_Exporter
         // -----------------------------------------------------------------
 
         /// <summary>
+        /// HasProperty wrapped for KSP's old Unity, which logs an engine-side ERROR
+        /// for some materials (effect/flare materials whose property table disagrees
+        /// with HasProperty) instead of throwing. Returns false on any failure so a
+        /// misbehaving material degrades gracefully instead of spaming the log or
+        /// aborting the export.
+        /// </summary>
+        private static bool SafeHasProperty(Material mat, string property)
+        {
+            try
+            {
+                return mat.HasProperty(property);
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        /// <summary>
         /// Returns the material index for a Unity material, creating (and caching) the
         /// glTF material + texture on first use. Cached by material instance ID, so two
         /// parts sharing a material share one glTF material and one embedded texture.
@@ -1009,6 +1028,57 @@ namespace Kerbal_Glb_Exporter
 
             VisualMaterial vm = new VisualMaterial();
             vm.Name = mat.name;
+
+            // -----------------------------------------------------------------
+            // Textures Unlimited detection
+            // -----------------------------------------------------------------
+            // TU part shaders (TU/Metallic, TU/Specular, TU/Legacy and their
+            // TU/Transparent/* variants) drive opacity DIFFERENTLY from the stock
+            // KSP shaders:
+            //
+            //   o.Alpha = _Opacity;                          // opaque variants
+            //   o.Alpha = _Opacity * _Color.a * color.a;     // TU/Transparent/*
+            //
+            // _Opacity is KSP's part-highlight/thermal knob and is 1.0 in normal
+            // rendering; the user's real transparency lives in the _Color alpha
+            // (and, for the Transparent variants, in the diffuse texture's alpha).
+            // So for TU materials: NEVER force the texture's alpha to opaque, and
+            // let the _Color alpha (already multiplied into 'color' below) drive
+            // glTF's alphaMode BLEND.
+            //
+            // Detection is done by property signature, not shader name: TU shaders
+            // always declare _Opacity (KSP's own stock shaders use _Opacity only
+            // in a few cases, but combined with _Emissive + _Smoothness + _MainTex
+            // the signature is unambiguous), and the TU/Transparent variants are
+            // additionally identified by the TU_TRANSPARENT render keyword.
+            bool isTexturesUnlimited;
+            bool isTuTransparent;
+            bool tuRecoloring;
+            try
+            {
+                isTexturesUnlimited = SafeHasProperty(mat, "_Opacity")
+                    && SafeHasProperty(mat, "_Emissive")
+                    && SafeHasProperty(mat, "_Smoothness");
+                isTuTransparent = isTexturesUnlimited && mat.IsKeywordEnabled("TU_TRANSPARENT");
+                // TU recoloring is what LazyPainter and TURD texture sets turn on.
+                // The shader keyword is TU_RECOLOR; TU_RECOLOR_NORM / TU_RECOLOR_INPUT /
+                // TU_RECOLOR_NORM_INPUT are optional add-ons that can accompany it.
+                // With recoloring active the shader REPLACES the diffuse albedo
+                // per-pixel with _MaskColor1/2/3 selected by _MaskTex (recolorStandard
+                // in TU-Include-Functions.cginc), so the base color texture alone no
+                // longer represents what is on screen.
+                tuRecoloring = isTexturesUnlimited &&
+                    (mat.IsKeywordEnabled("TU_RECOLOR")
+                     || mat.IsKeywordEnabled("TU_RECOLOR_NORM")
+                     || mat.IsKeywordEnabled("TU_RECOLOR_INPUT")
+                     || mat.IsKeywordEnabled("TU_RECOLOR_NORM_INPUT"));
+            }
+            catch (Exception)
+            {
+                isTexturesUnlimited = false;
+                isTuTransparent = false;
+                tuRecoloring = false;
+            }
 
             // Base color. When a base color TEXTURE is present it modulates this factor
             // (glTF convention), and the writer sets the factor to white in that case --
@@ -1043,11 +1113,45 @@ namespace Kerbal_Glb_Exporter
             vm.B = Mathf.Clamp01(color.b);
             vm.A = Mathf.Clamp01(color.a);
 
+            // Textures Unlimited opaque shaders compute o.Alpha = _Opacity ONLY -- they
+            // never read _Color.a (only the TU/Transparent/* variants do, and those are
+            // handled by isTuTransparent above). Recoloring texture sets created by TU
+            // (e.g. TURD's MWNN_Stock_Paint) routinely leave _Color.a at 0 because the
+            // shader ignores it; copying that alpha here would export the part fully
+            // transparent (baseColorFactor alpha 0 + BLEND). For opaque TU materials
+            // the only opacity source is _Opacity, KSP's part-highlight knob, which is
+            // 1.0 in normal rendering.
+            if (isTexturesUnlimited && !isTuTransparent)
+            {
+                float opacity = 1f;
+                if (SafeHasProperty(mat, "_Opacity"))
+                {
+                    try { opacity = mat.GetFloat("_Opacity"); }
+                    catch (Exception) { opacity = 1f; }
+                }
+                vm.A = Mathf.Clamp01(opacity);
+            }
+
             // Roughness / metallic. KSP shaders rarely expose PBR values; fall back to
             // _Gloss / _Shininess mapped to roughness, else a neutral default.
             vm.Roughness = 0.6f;
             vm.Metallic = 0f;
-            if (mat.HasProperty("_Gloss"))
+            if (isTexturesUnlimited)
+            {
+                // TU workflow: smoothness comes from the gloss map's alpha (or the
+                // diffuse alpha in TU_STOCK_SPEC mode), multiplied by the _Smoothness
+                // scalar. The scalar alone is the honest per-material value we can read
+                // without decoding the mask textures; glTF roughness = 1 - smoothness.
+                float smooth = 1f;
+                if (mat.HasProperty("_Smoothness"))
+                    smooth = mat.GetFloat("_Smoothness");
+                vm.Roughness = Mathf.Clamp01(1f - smooth);
+
+                // TU/Metallic exposes a real metallic scalar; Specular/Legacy do not.
+                if (mat.HasProperty("_Metal"))
+                    vm.Metallic = Mathf.Clamp01(mat.GetFloat("_Metal"));
+            }
+            else if (mat.HasProperty("_Gloss"))
             {
                 float gloss = mat.GetFloat("_Gloss");
                 vm.Roughness = Mathf.Clamp01(1f - gloss);
@@ -1061,14 +1165,28 @@ namespace Kerbal_Glb_Exporter
             // Emissive. KSP glow is usually a color property (_EmissiveColor, _GlowColor)
             // or a full-bright main texture. Anything emissive gets the boost so glowing
             // parts actually look lit in Blender's default view.
+            //
+            // TU note: TU shaders compute
+            //   emission = _Emissive(rgb) * _Emissive(rgb).a * _EmissiveColor(rgb).a
+            // i.e. the _EmissiveColor's ALPHA self-multiplies the color. A TU material
+            // with _EmissiveColor = (1,0.8,0.4, a=0) has NO glow; multiplying plain
+            // RGB here would wrongly light it up, so for TU the alpha gates it.
             if (mat.HasProperty("_EmissiveColor"))
             {
                 Color emissive = mat.GetColor("_EmissiveColor");
-                vm.ER = emissive.r;
-                vm.EG = emissive.g;
-                vm.EB = emissive.b;
-                if (emissive.r > 0f || emissive.g > 0f || emissive.b > 0f)
+                float eScale = isTexturesUnlimited ? emissive.a : 1f;
+                vm.ER = emissive.r * eScale;
+                vm.EG = emissive.g * eScale;
+                vm.EB = emissive.b * eScale;
+                if (vm.ER > 0f || vm.EG > 0f || vm.EB > 0f)
+                {
                     vm.EmissiveStrength = Math.Max(1f, options.EmissiveBoost);
+                    // A TU material with nonzero emissive alpha is deliberately
+                    // full-bright in game -- exempt it from the writer's residual-glow
+                    // attenuation for textured materials without a mask.
+                    if (isTexturesUnlimited)
+                        vm.FullBrightEmissive = true;
+                }
             }
             else if (mat.HasProperty("_GlowColor"))
             {
@@ -1084,7 +1202,9 @@ namespace Kerbal_Glb_Exporter
             // by this map (cockpit instrument glow, lamp panels); exporting it as the
             // glTF emissiveTexture reproduces that exactly, instead of a uniform
             // emissiveFactor that would saturate the whole part. Only extracted when
-            // the material actually has an emissive color to modulate.
+            // the material actually has an emissive color to modulate -- a TU
+            // material with a black _EmissiveColor emits nothing in game (the
+            // shader multiplies by it), so exporting its mask would be pointless.
             if (vm.ER > 0f || vm.EG > 0f || vm.EB > 0f)
             {
                 GlbTextureWriter.ExtractedTexture? emis =
@@ -1118,7 +1238,15 @@ namespace Kerbal_Glb_Exporter
             // Blender despite being opaque in game. Genuine transparency (canopies,
             // glass) comes from the material's color alpha below (alphaMode BLEND),
             // never from the texture's alpha channel.
-            bool opaqueMaterial = vm.A >= 0.999f;
+            //
+            // Textures Unlimited exception: the TU/Transparent variants multiply the
+            // texture alpha for real (o.Alpha = _Opacity * _Color.a * color.a), so
+            // for those the diffuse alpha channel is genuine transparency and is
+            // preserved even when the material color alpha is 1 -- forcing it opaque
+            // would erase the part's transparency. Opaque TU shaders ignore the
+            // diffuse alpha (o.Alpha = _Opacity only) and TU_STOCK_SPEC reads
+            // SMOOTHNESS from it, so there it stays a shader mask and is forced out.
+            bool opaqueMaterial = vm.A >= 0.999f && !isTuTransparent;
             GlbTextureWriter.ExtractedTexture? extracted =
                 GlbTextureWriter.TryExtract(mat, "tex|" + instanceId.ToString(), opaqueMaterial);
 
@@ -1136,17 +1264,203 @@ namespace Kerbal_Glb_Exporter
                     VisualTexture vt = new VisualTexture();
                     vt.Name = extracted.Value.Name;
                     vt.PngBytes = extracted.Value.PngBytes;
+                    // Flag textures whose alpha channel is MEANINGFUL (not a flat
+                    // opaque fill) so the writer can emit alphaMode BLEND even when
+                    // the material's own color alpha is 1. Only possible for the
+                    // non-forced extraction (TU transparent materials); forced-opaque
+                    // extractions are trivially alpha-free.
+                    if (!opaqueMaterial)
+                        vt.HasMeaningfulAlpha = GlbTextureWriter.HasNonOpaqueAlpha(vt.PngBytes);
                     scene.Textures.Add(vt);
                     texIndex = scene.Textures.Count - 1;
                     textureCache[texKey] = texIndex;
                 }
                 vm.BaseColorTextureIndex = texIndex;
+                // A TU transparent material whose texture carries real alpha needs
+                // BLEND even with an opaque _Color; otherwise Blender ignores the
+                // texture's alpha and the part renders solid.
+                if (!opaqueMaterial)
+                {
+                    VisualTexture cachedTex = scene.Textures[texIndex];
+                    vm.BaseColorTextureHasAlpha = cachedTex != null && cachedTex.HasMeaningfulAlpha;
+                }
+            }
+
+            // TU recoloring bake (LazyPainter / TURD paint). Runs AFTER the normal
+            // base-color extraction above so the baked result WINS over the plain
+            // _MainTex texture instead of being overwritten by it. See
+            // TryBakeTuRecolor for the formula and the fallback chain.
+            if (tuRecoloring)
+            {
+                int bakedIndex = TryBakeTuRecolor(mat, scene, textureCache, instanceId, ref vm);
+                if (bakedIndex >= 0)
+                    vm.BaseColorTextureIndex = bakedIndex;
             }
 
             scene.Materials.Add(vm);
             int index = scene.Materials.Count - 1;
             materialCache[cacheKey] = index;
             return index;
+        }
+
+        /// <summary>
+        /// Bakes a Textures Unlimited recolored albedo (LazyPainter / TURD paint)
+        /// into a single texture that replaces the material's base color.
+        ///
+        /// With TU_RECOLOR active the TU shader computes, per pixel
+        /// (recolorStandard in TU-Include-Functions.cginc):
+        ///
+        ///   mixFactor  = saturate(1 - (mask.r + mask.g + mask.b))
+        ///   userColor  = mask.r*C1 + mask.g*C2 + mask.b*C3
+        ///   luminance  = Luminance(diffuse)
+        ///   detail     = (luminance - norm) * (1 - mixFactor)
+        ///   albedo     = saturate(userColor * detail * detailMult + userColor)
+        ///                + mixFactor * diffuse
+        ///
+        /// where mask = _MaskTex, C1..C3 = _MaskColor1..3 (LazyPainter's paint
+        /// slots land here as plain RGB; their alpha is a SPECULAR tint in TU's
+        /// workflow, never opacity, and is ignored for the albedo), and norm =
+        /// _DiffuseNorm per channel. Black mask pixels fall back to the original
+        /// texture through mixFactor.
+        ///
+        /// The bake reproduces that formula per-pixel on the CPU: the diffuse and
+        /// mask textures are decoded through the same recovery pipeline (memory /
+        /// GPU / disk), the mask is resampled to the diffuse resolution with
+        /// bilinear filtering, and the composited result is embedded as the
+        /// material's base color texture. On ANY failure (no colors, no mask,
+        /// decode error) it falls back to a uniform dominant-channel tint on the
+        /// material color, so paint is at least visible; the plain texture is
+        /// kept in every case. Returns the baked texture index, or -1 when no
+        /// bake happened (caller keeps whatever texture it already had).
+        /// </summary>
+        private static int TryBakeTuRecolor(
+            Material mat,
+            VisualScene scene,
+            Dictionary<string, int> textureCache,
+            int instanceId,
+            ref VisualMaterial vm)
+        {
+            // --- Read the three user colors ---
+            Color[] userColors = new Color[3];
+            bool anyColor = false;
+            for (int c = 0; c < 3; c++)
+            {
+                userColors[c] = Color.white;
+                try
+                {
+                    string prop = "_MaskColor" + (c + 1);
+                    if (mat.HasProperty(prop))
+                    {
+                        userColors[c] = mat.GetColor(prop);
+                        if (Mathf.Max(userColors[c].r, Mathf.Max(userColors[c].g, userColors[c].b)) > 0.01f)
+                            anyColor = true;
+                    }
+                }
+                catch (Exception)
+                {
+                    // Keep white for this channel; it contributes ~nothing.
+                }
+            }
+
+            Vector3 norms = new Vector3(0.5f, 0.5f, 0.5f);
+            try
+            {
+                if (mat.HasProperty("_DiffuseNorm"))
+                {
+                    Vector4 dn = mat.GetVector("_DiffuseNorm");
+                    norms = new Vector3(dn.x, dn.y, dn.z);
+                }
+            }
+            catch (Exception)
+            {
+                // Neutral normalization is the safe default.
+            }
+
+            // LazyPainter's per-slot sliders: Detail multiplies the detail term per
+            // channel (_DetailMult); Metallic feeds _MaskMetallic (read here for the
+            // log/diagnostics; glTF carries a single metallicFactor per material,
+            // set from _Metal elsewhere); Specular rides in the _MaskColor alpha and
+            // is intentionally NOT used (it is a specular tint, not opacity).
+            Vector3 detailMult = new Vector3(1f, 1f, 1f);
+            try
+            {
+                if (mat.HasProperty("_DetailMult"))
+                {
+                    Vector4 dm = mat.GetVector("_DetailMult");
+                    detailMult = new Vector3(dm.x, dm.y, dm.z);
+                }
+            }
+            catch (Exception)
+            {
+                // Detail multiplier 1 is the shader default.
+            }
+
+            // --- Decode the mask texture. The cache key includes the user colors
+            // and normalization: the SAME Unity mask texture is shared by every
+            // part of a type, but the baked result differs per material because
+            // LazyPainter's colors are per-part.
+            string maskCacheKey = "masktex|" + instanceId.ToString()
+                + "|" + userColors[0].ToString("R") + userColors[1].ToString("R") + userColors[2].ToString("R")
+                + "|" + norms.ToString("R");
+            GlbTextureWriter.ExtractedTexture? maskTex =
+                GlbTextureWriter.TryExtractProperty(mat, "_MaskTex", maskCacheKey);
+
+            // --- Decode the diffuse texture (the bake source).
+            GlbTextureWriter.ExtractedTexture? diffuseTex =
+                GlbTextureWriter.TryExtractProperty(mat, "_MainTex", "bakesrc|" + instanceId.ToString());
+
+            if (anyColor && maskTex.HasValue && diffuseTex.HasValue)
+            {
+                string bakeKey = "baked|" + instanceId.ToString()
+                    + "|" + userColors[0].ToString("R") + userColors[1].ToString("R") + userColors[2].ToString("R")
+                    + "|" + norms.ToString("R") + "|" + detailMult.ToString("R");
+                byte[] bakedPng = GlbTextureWriter.BakeRecolorAlbedo(
+                    diffuseTex.Value.PngBytes,
+                    maskTex.Value.PngBytes,
+                    userColors, norms, detailMult);
+
+                if (bakedPng != null && bakedPng.Length > 0)
+                {
+                    int texIndex;
+                    if (!textureCache.TryGetValue(bakeKey, out texIndex))
+                    {
+                        VisualTexture vt = new VisualTexture();
+                        vt.Name = "recolored|" + mat.name;
+                        vt.PngBytes = bakedPng;
+                        scene.Textures.Add(vt);
+                        texIndex = scene.Textures.Count - 1;
+                        textureCache[bakeKey] = texIndex;
+                    }
+                    // The bake output is written with alpha 255 everywhere; the
+                    // material stays OPAQUE like any TU opaque part. baseColorFactor
+                    // stays white -- the paint is IN the pixels.
+                    return texIndex;
+                }
+            }
+
+            // Fallback: uniform dominant-channel tint on the material color, over
+            // the untouched texture, so the paint is at least visible.
+            Color tint = Color.white;
+            float best = 0f;
+            for (int c = 0; c < 3; c++)
+            {
+                float strength = Mathf.Max(userColors[c].r, Mathf.Max(userColors[c].g, userColors[c].b));
+                if (strength > best)
+                {
+                    best = strength;
+                    tint = userColors[c];
+                }
+            }
+
+            if (best > 0.01f)
+            {
+                float t = Mathf.Clamp01(best);
+                vm.R = Mathf.Clamp01(Mathf.Lerp(1f, tint.r, t));
+                vm.G = Mathf.Clamp01(Mathf.Lerp(1f, tint.g, t));
+                vm.B = Mathf.Clamp01(Mathf.Lerp(1f, tint.b, t));
+            }
+
+            return -1;
         }
 
         // -----------------------------------------------------------------

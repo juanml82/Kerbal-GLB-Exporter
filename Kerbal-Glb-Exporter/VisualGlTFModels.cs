@@ -215,6 +215,15 @@ namespace Kerbal_Glb_Exporter
 
         /// <summary>PNG file bytes. Embedded in the buffer view as image/png.</summary>
         public byte[] PngBytes;
+
+        /// <summary>
+        /// True when this texture's alpha channel carries real transparency (at
+        /// least one pixel below 255) instead of a flat opaque fill. Used to emit
+        /// alphaMode BLEND for Textures Unlimited transparent materials whose
+        /// texture alpha IS the in-game transparency. Pure metadata; not written
+        /// to the GLB itself.
+        /// </summary>
+        public bool HasMeaningfulAlpha = false;
     }
 
     /// <summary>A glTF material: PBR metal/rough plus optional base color texture.</summary>
@@ -251,6 +260,26 @@ namespace Kerbal_Glb_Exporter
         /// of a uniform glow saturating the whole part.
         /// </summary>
         public int EmissiveTextureIndex = -1;
+
+        /// <summary>
+        /// True when the base color texture kept a non-trivial alpha channel at
+        /// extraction (NOT force-flattened to opaque). Set only for Textures
+        /// Unlimited transparent materials (TU/Transparent/*), whose in-game alpha
+        /// is _Opacity * _Color.a * textureAlpha -- the texture alpha IS the
+        /// transparency. The writer emits alphaMode BLEND for such materials even
+        /// when baseColorFactor alpha is 1, or Blender would ignore the texture's
+        /// alpha and render the part solid.
+        /// </summary>
+        public bool BaseColorTextureHasAlpha = false;
+
+        /// <summary>
+        /// True when the material's glow comes from a deliberate full-bright color
+        /// (Textures Unlimited's _EmissiveColor with nonzero alpha, i.e. the shader
+        /// computes emission = _Emissive * _EmissiveColor * alpha). The writer
+        /// exempts such materials from the textured-no-mask emissive attenuation,
+        /// which exists only to tame RESIDUAL glow on stock parts.
+        /// </summary>
+        public bool FullBrightEmissive = false;
     }
 
     /// <summary>

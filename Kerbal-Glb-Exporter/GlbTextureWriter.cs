@@ -103,6 +103,8 @@ namespace Kerbal_Glb_Exporter
         /// Property names that can hold an EMISSIVE MASK in KSP shaders, checked in
         /// order. The KSP/Emissive* stock shaders and most mod glow shaders keep the
         /// glow mask here; glTF carries it as the material's emissiveTexture.
+        /// Textures Unlimited keeps its emission map in _Emissive (see its shader
+        /// docs: "_Emissive - RGB - Controls material emission amounts").
         /// </summary>
         private static readonly string[] EmissivePropertyNames =
         {
@@ -110,6 +112,44 @@ namespace Kerbal_Glb_Exporter
             "_EmissiveMap",
             "_GlowTex"
         };
+
+        /// <summary>
+        /// Reports whether a PNG produced by this writer carries REAL transparency:
+        /// at least one pixel whose alpha is below 255. Only ever called on images
+        /// extracted WITHOUT forceOpaqueAlpha (Textures Unlimited transparent
+        /// materials), where the diffuse alpha is genuine surface transparency --
+        /// the collector uses this to emit alphaMode BLEND for such materials even
+        /// when the material's own color alpha is 1.
+        ///
+        /// The check decodes the PNG back through the same inflate path used for
+        /// reading, then scans the alpha bytes. Textures are small enough that the
+        /// extra pass is negligible next to the export as a whole.
+        /// </summary>
+        internal static bool HasNonOpaqueAlpha(byte[] pngBytes)
+        {
+            if (pngBytes == null || pngBytes.Length < 8)
+                return false;
+
+            try
+            {
+                Color32[] pixels;
+                int width;
+                int height;
+                if (!DecodePngToRgba(pngBytes, out pixels, out width, out height))
+                    return false;
+
+                for (int i = 0; i < pixels.Length; i++)
+                {
+                    if (pixels[i].a < 255)
+                        return true;
+                }
+                return false;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
 
         /// <summary>
         /// Extracts the base color texture from a Unity material, if it has one and if
@@ -137,6 +177,197 @@ namespace Kerbal_Glb_Exporter
                 return null;
 
             return ExtractTexture(FindBaseColorTexture(material), cacheKey, forceOpaqueAlpha);
+        }
+
+        /// <summary>
+        /// Composites a Textures Unlimited recolored albedo on the CPU, reproducing
+        /// the recolorStandard() formula from TU-Include-Functions.cginc per pixel:
+        ///
+        ///   mixFactor = saturate(1 - (mask.r + mask.g + mask.b))
+        ///   userColor = mask.r*C1 + mask.g*C2 + mask.b*C3
+        ///   detail    = (Luminance(diffuse) - norm[channel]) * (1 - mixFactor)
+        ///   albedo    = saturate(userColor * detail * detailMult[channel] + userColor)
+        ///               + mixFactor * diffuse
+        ///
+        /// The mask is resampled to the diffuse resolution with bilinear filtering
+        /// (masks are authored at the same resolution in practice; this only matters
+        /// for tiling/rounding). Output alpha is 255 everywhere: TU opaque parts are
+        /// opaque in game, and the caller only bakes opaque materials. Returns null
+        /// when either input cannot be decoded, so the caller can fall back.
+        /// </summary>
+        internal static byte[] BakeRecolorAlbedo(
+            byte[] diffusePng,
+            byte[] maskPng,
+            Color[] userColors,
+            Vector3 diffuseNorm,
+            Vector3 detailMult)
+        {
+            if (diffusePng == null || maskPng == null || userColors == null || userColors.Length < 3)
+                return null;
+
+            Color32[] diffuse;
+            int dw;
+            int dh;
+            if (!DecodePngToRgba(diffusePng, out diffuse, out dw, out dh) || dw <= 0 || dh <= 0)
+                return null;
+
+            Color32[] mask;
+            int mw;
+            int mh;
+            if (!DecodePngToRgba(maskPng, out mask, out mw, out mh) || mw <= 0 || mh <= 0)
+                return null;
+
+            // COLOR SPACE: the recoloring formula runs in LINEAR space. Unity's
+            // fixed-function tex2D() samples sRGB-encoded textures and converts to
+            // linear automatically, the _DiffuseNorm values were authored against
+            // that linear luminance, and the user's _MaskColor is uploaded linear.
+            // Reading raw sRGB bytes here instead inverts the sign of the detail
+            // term over mid-tone textures (the "painted zones come out white"
+            // symptom): a 0.5 sRGB gray has linear luminance ~0.21, far below the
+            // ~0.65-0.74 normalization, so detail goes strongly negative and
+            // saturate() erases the user color. So: decode diffuse AND mask to
+            // linear before the math, and encode the linear result back to sRGB
+            // for the PNG (glTF base color textures are sRGB).
+            float[] cr = new float[3];
+            float[] cg = new float[3];
+            float[] cb = new float[3];
+            for (int c = 0; c < 3; c++)
+            {
+                cr[c] = SrgbToLinear(userColors[c].r);
+                cg[c] = SrgbToLinear(userColors[c].g);
+                cb[c] = SrgbToLinear(userColors[c].b);
+            }
+
+            float normR = diffuseNorm.x, normG = diffuseNorm.y, normB = diffuseNorm.z;
+            float detR = detailMult.x, detG = detailMult.y, detB = detailMult.z;
+
+            Color32[] output = new Color32[dw * dh];
+
+            // Mask texel -> diffuse pixel mapping. Both are top-first; sample with
+            // bilinear filtering so a slightly different mask resolution still
+            // produces smooth edges instead of blocky steps.
+            float scaleX = (float)mw / dw;
+            float scaleY = (float)mh / dh;
+
+            for (int y = 0; y < dh; y++)
+            {
+                float my = (y + 0.5f) * scaleY - 0.5f;
+                int my0 = (int)Math.Floor(my);
+                float fy = my - my0;
+                int my1 = my0 + 1;
+                if (my0 < 0) { my0 = 0; fy = 0f; }
+                if (my1 > mh - 1) { my1 = mh - 1; fy = my0 == my1 ? 0f : 1f; }
+
+                for (int x = 0; x < dw; x++)
+                {
+                    float mx = (x + 0.5f) * scaleX - 0.5f;
+                    int mx0 = (int)Math.Floor(mx);
+                    float fx = mx - mx0;
+                    int mx1 = mx0 + 1;
+                    if (mx0 < 0) { mx0 = 0; fx = 0f; }
+                    if (mx1 > mw - 1) { mx1 = mw - 1; fx = mx0 == mx1 ? 0f : 1f; }
+
+                    // Bilinear sample of the mask (RGB only; its alpha is luminance
+                    // normalization data handled separately, see below).
+                    Color32 m00 = mask[my0 * mw + mx0];
+                    Color32 m10 = mask[my0 * mw + mx1];
+                    Color32 m01 = mask[my1 * mw + mx0];
+                    Color32 m11 = mask[my1 * mw + mx1];
+
+                    // Mask channels are weights (0..1); keep them as-is -- the mask
+                    // is a saturated selection map, not a color to gamma-correct.
+                    float mr = Bilerp(m00.r, m10.r, m01.r, m11.r, fx, fy) / 255f;
+                    float mg = Bilerp(m00.g, m10.g, m01.g, m11.g, fx, fy) / 255f;
+                    float mb = Bilerp(m00.b, m10.b, m01.b, m11.b, fx, fy) / 255f;
+
+                    Color32 d = diffuse[y * dw + x];
+
+                    // Diffuse to LINEAR (see the color space note above).
+                    float dr = SrgbToLinear(d.r / 255f);
+                    float dg = SrgbToLinear(d.g / 255f);
+                    float db = SrgbToLinear(d.b / 255f);
+
+                    float mixFactor = 1f - (mr + mg + mb);
+                    if (mixFactor < 0f) mixFactor = 0f;
+                    if (mixFactor > 1f) mixFactor = 1f;
+                    float userMix = 1f - mixFactor;
+
+                    float ur = mr * cr[0] + mg * cr[1] + mb * cr[2];
+                    float ug = mr * cg[0] + mg * cg[1] + mb * cg[2];
+                    float ub = mr * cb[0] + mg * cb[1] + mb * cb[2];
+
+                    // Luminance of the LINEAR diffuse (same coefficients as the
+                    // shader's Luminance(): dot with (0.22, 0.707, 0.071)).
+                    float luminance = dr * 0.22f + dg * 0.707f + db * 0.071f;
+
+                    float detailR = (luminance - normR) * userMix;
+                    float detailG = (luminance - normG) * userMix;
+                    float detailB = (luminance - normB) * userMix;
+
+                    // All math in linear; encode the result back to sRGB for the PNG.
+                    float or_ = ur * detailR * detR + ur + mixFactor * dr;
+                    float og_ = ug * detailG * detG + ug + mixFactor * dg;
+                    float ob_ = ub * detailB * detB + ub + mixFactor * db;
+
+                    output[y * dw + x] = new Color32(
+                        (byte)(LinearToSrgb(Clamp01(or_)) * 255f + 0.5f),
+                        (byte)(LinearToSrgb(Clamp01(og_)) * 255f + 0.5f),
+                        (byte)(LinearToSrgb(Clamp01(ob_)) * 255f + 0.5f),
+                        255);
+                }
+            }
+
+            return EncodePng(output, dw, dh, true);
+        }
+
+        private static float Bilerp(float a, float b, float c, float d, float fx, float fy)
+        {
+            float top = a + (b - a) * fx;
+            float bot = c + (d - c) * fx;
+            return top + (bot - top) * fy;
+        }
+
+        // sRGB <-> linear conversions (the standard piecewise curve; the exact
+        // polynomial tail vs the 2.4 power makes no visible difference here).
+        private static float SrgbToLinear(float v)
+        {
+            return v <= 0.04045f ? v / 12.92f : Mathf.Pow((v + 0.055f) / 1.055f, 2.4f);
+        }
+
+        private static float LinearToSrgb(float v)
+        {
+            return v <= 0.0031308f ? v * 12.92f : 1.055f * Mathf.Pow(v, 1f / 2.4f) - 0.055f;
+        }
+
+        private static float Clamp01(float v)
+        {
+            return v < 0f ? 0f : (v > 1f ? 1f : v);
+        }
+
+        /// <summary>
+        /// Extracts a texture by shader property name (e.g. TU's _MaskTex), using the
+        /// same recovery pipeline as the base color path. Returns null when the
+        /// property is missing or its pixels cannot be recovered.
+        /// </summary>
+        public static ExtractedTexture? TryExtractProperty(Material material, string propertyName, string cacheKey)
+        {
+            if (material == null || string.IsNullOrEmpty(propertyName))
+                return null;
+
+            Texture2D tex;
+            try
+            {
+                tex = material.GetTexture(propertyName) as Texture2D;
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+
+            if (tex == null)
+                return null;
+
+            return ExtractTexture(tex, cacheKey, false);
         }
 
         /// <summary>

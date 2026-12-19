@@ -102,11 +102,6 @@ namespace Kerbal_Glb_Exporter
         private void OnFalse()
         {
             CraftPrintExporterWindow.CloseWindow();
-            if (SlicerConfigurationWindow.showWindow)
-            {
-                SlicerConfigurationWindow.Close();
-            }
-
         }
 
         // Called by CraftPrintExporterWindow.Close() (i.e. the in-window "Close" button) so the

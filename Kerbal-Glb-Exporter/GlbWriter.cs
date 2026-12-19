@@ -653,10 +653,17 @@ namespace Kerbal_Glb_Exporter
                 if (hasEmissive && !hasEmissiveMask && mat.BaseColorTextureIndex >= 0)
                 {
                     // Textured part with NO emissive mask: attenuate the uniform glow.
+                    // Materials that arrived with a full-bright emissive color (TU's
+                    // _EmissiveColor with nonzero alpha) are exempt: their glow IS
+                    // the material's in-game identity (lit strips, lamps), and the
+                    // attenuation was a heuristic for RESIDUAL glow on stock parts.
                     const float TEXTURED_EMISSIVE_ATTENUATION = 0.15f;
-                    er *= TEXTURED_EMISSIVE_ATTENUATION;
-                    eg *= TEXTURED_EMISSIVE_ATTENUATION;
-                    eb *= TEXTURED_EMISSIVE_ATTENUATION;
+                    if (!mat.FullBrightEmissive)
+                    {
+                        er *= TEXTURED_EMISSIVE_ATTENUATION;
+                        eg *= TEXTURED_EMISSIVE_ATTENUATION;
+                        eb *= TEXTURED_EMISSIVE_ATTENUATION;
+                    }
                 }
 
                 if (hasEmissive)
@@ -697,7 +704,18 @@ namespace Kerbal_Glb_Exporter
                 // Alpha mode: KSP transparency (canopy glass, procedural panel alpha) is
                 // carried in the base color alpha. BLEND is the correct mode for it;
                 // the default OPAQUE would render transparent parts solid.
-                if (mat.A < 1f)
+                //
+                // BLEND is also set whenever the base color texture itself carries an
+                // alpha channel that survived extraction -- Textures Unlimited's
+                // TU/Transparent shaders multiply the DIFFUSE texture alpha into the
+                // surface (o.Alpha = _Opacity * _Color.a * color.a), and the collector
+                // preserves those pixels instead of forcing them opaque. Without this,
+                // a TU transparent part with a fully opaque _Color would export as
+                // alphaMode OPAQUE and Blender would ignore the texture alpha entirely.
+                // Opaque parts are safe here: for them the collector forces every
+                // texture pixel's alpha to 255, so the flag is only ever set for
+                // materials that genuinely blend.
+                if (mat.A < 1f || mat.BaseColorTextureHasAlpha)
                     material["alphaMode"] = "BLEND";
 
                 // The strength boost only makes sense WITHOUT an emissive mask: with

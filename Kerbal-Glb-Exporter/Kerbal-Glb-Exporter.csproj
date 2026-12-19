@@ -85,9 +85,7 @@
     <Compile Include="ExportExclusionRule.cs" />
     <Compile Include="ExportExclusionUtilities.cs" />
     <Compile Include="ShortcutResolver.cs" />
-    <Compile Include="SlicerConfiguration.cs" />
-    <Compile Include="SlicerConfigurationWindow.cs" />
-    <Compile Include="SlicerLocator.cs" />
+    <Compile Include="GlbExporterConfiguration.cs" />
     <Compile Include="InstallChecker.cs" />
     <Compile Include="CraftPrintExporter.cs" />
     <Compile Include="CraftPrintExporterWindow.cs" />
@@ -108,7 +106,6 @@
     <Compile Include="ShroudNameTokens.cs" />
     <Compile Include="ShroudState.cs" />
     <Compile Include="ShroudUtilities.cs" />
-    <Compile Include="StartMenuLauncher.cs" />
     <Compile Include="ToolbarButton.cs" />
     <Compile Include="Utils.cs" />
     <Compile Include="VariantSnapshotUtilities.cs" />

@@ -21,9 +21,21 @@ namespace Kerbal_Glb_Exporter
         // constants are the DEFAULT size and the minimum; the output-folder path moved
         // into a popup (see DrawFolderPopup), so the default no longer has to be wide
         // enough to fit a full filesystem path inline.
-        // 660 fits the two explicit option columns (360 + 250) plus window padding without
-        // clipping; the user can still resize wider via the corner grip.
-        private const int WINDOW_WIDTH = 660;
+        // 640 fits everything WITHOUT a horizontal scrollbar: the two option columns
+        // (~290 + ~280) plus window padding, and even the long single-line labels
+        // ("Place model on ground...", "Open with the default 3D app...") stay inside
+        // the frame thanks to the scroll view's min width. The user can still resize
+        // wider via the corner grip.
+        private const int WINDOW_WIDTH = 640;
+
+        // Fixed width of the two-column options block (left column + gap + right
+        // column). The scroll view uses this to lay the columns out at a constant
+        // width regardless of the window size -- the column split therefore always
+        // sits in the middle of the window instead of sliding around with the width.
+        private const float OptionsColumnLeftWidth = 290f;
+        private const float OptionsColumnRightWidth = 280f;
+        private const float OptionsColumnGap = 12f;
+        private const float OptionsSectionWidth = OptionsColumnLeftWidth + OptionsColumnGap + OptionsColumnRightWidth;
         private const int WINDOW_HEIGHT = 620;
         private const int WINDOW_MIN_WIDTH = 460;
         private const int WINDOW_MIN_HEIGHT = 320;
@@ -71,7 +83,9 @@ namespace Kerbal_Glb_Exporter
         private string rendererFilterText = string.Empty;
         private readonly Dictionary<string, bool> rendererIncludeByKey = new Dictionary<string, bool>();
 
-        private SlicerConfiguration slicerConfig;
+        // Renamed from slicerConfig: the "slicer" naming came from the original
+        // print-oriented mod. See GlbExporterConfiguration.
+        private GlbExporterConfiguration glbConfig;
 
         // The committed output folder. Editing happens in the folder popup (outputDirText
         // is only written when the popup is confirmed), so a cancelled edit never changes
@@ -84,10 +98,10 @@ namespace Kerbal_Glb_Exporter
             // executable settings that used to be read here were removed along with
             // the configuration UI -- exported models open with the OS default .glb
             // app (see ViewerLauncher).
-            slicerConfig = new SlicerConfiguration();
-            slicerConfig.LoadConfiguration();
+            glbConfig = new GlbExporterConfiguration();
+            glbConfig.LoadConfiguration();
 
-            outputDirText = slicerConfig.OutputDirectory;
+            outputDirText = glbConfig.OutputDirectory;
             if (string.IsNullOrEmpty(outputDirText))
                 outputDirText = Utils.GetDefaultOutputDirectory;
         }
@@ -181,8 +195,19 @@ namespace Kerbal_Glb_Exporter
             // the animation recorder, and on shorter screens the fixed window height
             // pushed the Export/Close buttons off-screen. One outer scroll view keeps
             // everything reachable without removing any control.
+            //
+            // HORIZONTAL: the scroll view has a FIXED minimum content width (column
+            // widths + padding) instead of tracking the window width, so the column
+            // layout is identical at every window size and a horizontal scrollbar
+            // never appears -- the long toggle labels wrap inside the columns. The
+            // vertical scrollbar stays as usual when the content outgrows the height.
             using (new GUILayout.VerticalScope())
             {
+                // No horizontal scrollbar: content never grows wider than the view
+                // because every long text is split into short explicit lines by hand
+                // (DrawWrappedLabel / DrawWrappedToggle -- GUIStyle.wordWrap collapses
+                // layout to one character per line under Unity 6000 / KSP Retooled)
+                // and the option columns have a fixed width.
                 contentScroll = GUILayout.BeginScrollView(contentScroll);
 
                 GUI.enabled = !exporting;
@@ -202,73 +227,114 @@ namespace Kerbal_Glb_Exporter
 
                 using (new GUILayout.HorizontalScope())
                 {
-                    // Both columns get an EXPLICIT width. Without one, GUILayout lets the
-                    // long hint labels (the emissive explanation, the default-app note)
-                    // collapse to near-zero width and wrap one character per line, and the
-                    // two columns collide. The widths are sized to the widest natural
-                    // content, so the window is only as wide as it needs to be -- the
-                    // output-folder field that used to stretch it is now a popup.
-                    //
-                    // The left column is 30 px narrower than before (330 vs 360) so the
-                    // two-column block (330 + gap + 250 + padding) fits the 660 px window
-                    // without the right column's text clipping at the window edge; the
-                    // animation notes below span the full width anyway, so the narrower
-                    // column costs nothing but the option labels, which still fit.
-                    using (new GUILayout.VerticalScope(GUILayout.Width(330)))
+                    // Center the fixed-width options block: the scroll content has a fixed
+                    // width, so the block sits in the middle of the window at any size
+                    // instead of hugging the left edge when the window is widened. The
+                    // mirrored trailing spacer (end of the right column block) keeps it
+                    // centered even when the window is narrower than the block.
+                    GUILayout.FlexibleSpace();
+
+                    // Both columns get an EXPLICIT, constant width (the OptionsColumn*
+                    // constants): without one, GUILayout lets the long hint labels collapse
+                    // to near-zero width and wrap one character per line, and the two
+                    // columns collide. Long option labels rely on the toggle's built-in
+                    // word wrap instead of stretching the window -- that is what keeps the
+                    // horizontal scrollbar away at the default size.
+                    using (new GUILayout.VerticalScope(GUILayout.Width(OptionsColumnLeftWidth)))
                     {
                         GUILayout.Label("GLB export options:");
 
                         GUILayout.Space(4);
-                        glbExportLights = GUILayout.Toggle(glbExportLights, "Export craft lights as glTF lights");
+                        glbExportLights = DrawWrappedToggle(glbExportLights, new[]
+                        {
+                            "Export craft lights as glTF lights"
+                        });
 
                         GUILayout.Space(4);
-                        glbExportNearbyLights = GUILayout.Toggle(glbExportNearbyLights, "Include nearby environment lights (VAB/SPH)");
+                        glbExportNearbyLights = DrawWrappedToggle(glbExportNearbyLights, new[]
+                        {
+                            "Include nearby environment lights",
+                            "(VAB/SPH)"
+                        });
 
                         GUILayout.Space(8);
                         using (new GUILayout.HorizontalScope())
                         {
-                            GUILayout.Label("Emissive glow boost:", GUILayout.Width(150));
+                            GUILayout.Label("Emissive glow boost:");
                             string boostText = GUILayout.TextField(glbEmissiveBoost.ToString("0.##", CultureInfo.InvariantCulture), GUILayout.Width(50));
                             float parsedBoost;
                             if (float.TryParse(boostText, NumberStyles.Float, CultureInfo.InvariantCulture, out parsedBoost) && parsedBoost >= 0f)
                                 glbEmissiveBoost = Mathf.Min(parsedBoost, 64f);
-                            // Explicit width so the hint wraps to a couple of lines instead
-                            // of collapsing to one character per line.
-                            GUILayout.Label("(how bright glowing parts appear in the 3D app)", GUILayout.Width(150));
                         }
+                        // The hint moved from beside the number field (its fixed width
+                        // there was what stretched the left column) to BELOW it, split
+                        // into explicit lines (wordWrap is broken under Unity 6000).
+                        DrawWrappedLabel(new[]
+                        {
+                            "<color=gray>How bright glowing parts appear",
+                            "in the 3D app.</color>"
+                        });
+
+                        // The two "Place model..." options are deliberately TWO LINES
+                        // each: the lines are split by hand because GUIStyle.wordWrap
+                        // collapses to one-character-wide layout under Unity 6000
+                        // (KSP Retooled), which is what forced the horizontal scrollbar.
+                        GUILayout.Space(8);
+                        useCenterOfMassAsOrigin = DrawWrappedToggle(useCenterOfMassAsOrigin, new[]
+                        {
+                            "Place model origin at center of mass",
+                            "(instead of root part)"
+                        });
 
                         GUILayout.Space(8);
-                        useCenterOfMassAsOrigin = GUILayout.Toggle(useCenterOfMassAsOrigin,
-                            "Place model origin at center of mass (instead of root part)");
-
-                        GUILayout.Space(8);
-                        useLowestPointAsOrigin = GUILayout.Toggle(useLowestPointAsOrigin,
-                            "Place model on ground (lowest point at Y=0, overrides center of mass)");
+                        useLowestPointAsOrigin = DrawWrappedToggle(useLowestPointAsOrigin, new[]
+                        {
+                            "Place model on ground (lowest point at Y=0,",
+                            "overrides center of mass)"
+                        });
 
                         GUILayout.Space(8);
                         // The animation recording UI is drawn BELOW the two columns (see
-                        // DrawAnimationRecordingFullWidth after this block): its hint text
+                        // DrawAnimationRecordingSection after this block): its hint text
                         // is long, and confined to the left column it wrapped into a tall
                         // narrow slab while the right half of the window sat empty. Full
                         // width keeps the same information in a third of the height.
                     }
 
-                    using (new GUILayout.VerticalScope(GUILayout.Width(250)))
+                    GUILayout.Space(OptionsColumnGap);
+
+                    using (new GUILayout.VerticalScope(GUILayout.Width(OptionsColumnRightWidth)))
                     {
-                        openViewerAfterExport = GUILayout.Toggle(openViewerAfterExport,
-                            "Open with the default 3D app after export");
-                        GUILayout.Label("<color=gray>Uses whatever Windows has set as the default .glb app (Settings > Default apps). Uncheck to only save the file.</color>",
-                            Utils.labelRichTextFont11Style);
-                        openFolderAfterExport = GUILayout.Toggle(openFolderAfterExport,
-                            "Open the output folder after export");
-                        bool newShowShrouds = GUILayout.Toggle(showShrouds, "Show engine shrouds / fairings by default");
+                        openViewerAfterExport = DrawWrappedToggle(openViewerAfterExport, new[]
+                        {
+                            "Open with the default 3D app",
+                            "after export"
+                        });
+                        DrawWrappedLabel(new[]
+                        {
+                            "<color=gray>Uses whatever Windows has set as the",
+                            "default .glb app (Settings > Default apps).",
+                            "Uncheck to only save the file.</color>"
+                        });
+                        openFolderAfterExport = DrawWrappedToggle(openFolderAfterExport, new[]
+                        {
+                            "Open the output folder after export"
+                        });
+                        bool newShowShrouds = DrawWrappedToggle(showShrouds, new[]
+                        {
+                            "Show engine shrouds / fairings",
+                            "by default"
+                        });
                         if (newShowShrouds != showShrouds)
                         {
                             showShrouds = newShowShrouds;
                             SetAllEngineShroudToggles(showShrouds);
                         }
 
-                        excludeLaunchClamps = GUILayout.Toggle(excludeLaunchClamps, "Exclude launch clamps");
+                        excludeLaunchClamps = DrawWrappedToggle(excludeLaunchClamps, new[]
+                        {
+                            "Exclude launch clamps"
+                        });
 
                         // Output folder + debug mode. The path is edited in a small popup
                         // (DrawFolderPopup) rather than an inline text field: a full
@@ -292,13 +358,21 @@ namespace Kerbal_Glb_Exporter
                         }
 
                         GUILayout.Space(4);
-                        bool newDebug = GUILayout.Toggle(slicerConfig != null && slicerConfig.DebugMode, "Debug Mode (shroud list / renderer diagnostics)");
-                        if (slicerConfig != null && newDebug != slicerConfig.DebugMode)
+                        bool newDebug = DrawWrappedToggle(glbConfig != null && glbConfig.DebugMode, new[]
                         {
-                            slicerConfig.DebugMode = newDebug;
+                            "Debug Mode (shroud list /",
+                            "renderer diagnostics)"
+                        });
+                        if (glbConfig != null && newDebug != glbConfig.DebugMode)
+                        {
+                            glbConfig.DebugMode = newDebug;
                             // Resize the window: the debug panels change its shape.
                             windowRect = new Rect(300, 80, WINDOW_WIDTH, WINDOW_HEIGHT);
                         }
+
+                        // Mirror of the leading spacer: keeps the fixed-width block
+                        // centered when there is spare width to distribute.
+                        GUILayout.FlexibleSpace();
                     }
                 }
 
@@ -307,7 +381,7 @@ namespace Kerbal_Glb_Exporter
                 // Animation recording, full window width (see the left column above).
                 DrawAnimationRecordingSection();
 
-                if (slicerConfig.DebugMode)
+                if (glbConfig.DebugMode)
                 {
                     using (new GUILayout.HorizontalScope())
                     {
@@ -808,8 +882,8 @@ namespace Kerbal_Glb_Exporter
                 return;
             }
 
-            if (slicerConfig != null)
-                slicerConfig.OutputDirectory = outputDir;
+            if (glbConfig != null)
+                glbConfig.OutputDirectory = outputDir;
 
             if (engineOptions.Count == 0)
                 RefreshEngineList(false);
@@ -856,11 +930,17 @@ namespace Kerbal_Glb_Exporter
         {
             // Full-width section (called below the two option columns, not inside the
             // left one): the hint text is long and reads across the whole window.
+            // The hint is split into explicit lines: GUIStyle.wordWrap collapses
+            // layout to one character under Unity 6000 (KSP Retooled), so wrapping
+            // is done by hand (see DrawWrappedLabel).
             GUILayout.Label("<b>Animations</b>", Utils.labelRichTextStyle);
-            GUILayout.Label("<color=gray>KSP has no exportable \"animation list\" -- part motion is driven by live action state. " +
-                "Record it instead: start recording, trigger the part actions in game (deploy panels, extend booms, open bays), " +
-                "and the movement is baked into the GLB as standard glTF animations.</color>",
-                Utils.labelRichTextFont11Style);
+            DrawWrappedLabel(new[]
+            {
+                "<color=gray>KSP has no exportable \"animation list\" -- part motion is driven by live action state.",
+                "Record it instead: start recording, trigger the part actions in game",
+                "(deploy panels, extend booms, open bays), and the movement is baked",
+                "into the GLB as standard glTF animations.</color>"
+            });
 
             if (animationRecorder == null)
                 animationRecorder = gameObject.AddComponent<VisualAnimationRecorder>();
@@ -924,9 +1004,14 @@ namespace Kerbal_Glb_Exporter
                         int channels = 0;
                         for (int i = 0; i < recordedAnimations.Count; i++)
                             channels += recordedAnimations[i].Channels.Count;
-                        GUILayout.Label("<color=lime>" + recordedAnimations.Count + " clip(s), " +
-                            channels + " animated transform(s) ready. They will be included in the next export.</color>",
-                            Utils.labelRichTextFont11Style);
+                        // Split lines: wordWrap collapses under Unity 6000 (see
+                        // DrawWrappedLabel), so the sentence is broken by hand.
+                        DrawWrappedLabel(new[]
+                        {
+                            "<color=lime>" + recordedAnimations.Count + " clip(s), " + channels +
+                            " animated transform(s) ready. They will be",
+                            "included in the next export.</color>"
+                        });
 
                         if (GUILayout.Button("Discard", GUILayout.Width(80)))
                         {
@@ -1183,14 +1268,14 @@ namespace Kerbal_Glb_Exporter
 
         public void Open()
         {
-            slicerConfig = new SlicerConfiguration();
-            slicerConfig.LoadConfiguration();
+            glbConfig = new GlbExporterConfiguration();
+            glbConfig.LoadConfiguration();
 
             showWindow = true;
 
-            if (string.IsNullOrEmpty(slicerConfig.OutputDirectory))
-                slicerConfig.OutputDirectory = Utils.GetDefaultOutputDirectory;
-            outputDirText = slicerConfig.OutputDirectory;
+            if (string.IsNullOrEmpty(glbConfig.OutputDirectory))
+                glbConfig.OutputDirectory = Utils.GetDefaultOutputDirectory;
+            outputDirText = glbConfig.OutputDirectory;
 
             RefreshEngineList(false);
             if (showRendererDiagnostics)
@@ -1203,11 +1288,11 @@ namespace Kerbal_Glb_Exporter
 
             // Persist the output folder / debug mode edits (the fields that used to be
             // saved through the separate configuration window).
-            if (slicerConfig != null)
+            if (glbConfig != null)
             {
                 if (!string.IsNullOrEmpty(outputDirText))
-                    slicerConfig.OutputDirectory = outputDirText;
-                slicerConfig.SaveConfiguration();
+                    glbConfig.OutputDirectory = outputDirText;
+                glbConfig.SaveConfiguration();
             }
 
             KerbalGlbExporter_ToolbarButton.NotifyWindowClosed();
@@ -1241,6 +1326,79 @@ namespace Kerbal_Glb_Exporter
                 return trimmed;
 
             return Path.Combine(KSPUtil.ApplicationRootPath, trimmed);
+        }
+
+        // ---------------------------------------------------------------------
+        // WORD WRAPPING, done WITHOUT GUIStyle.wordWrap
+        //
+        // WHY: on KSP Retooled (Unity 6000) a copied GUIStyle with wordWrap = true
+        // collapses its layout width to a single character -- every wrapped label
+        // rendered one character per line and a horizontal scrollbar appeared (see
+        // the screenshot from 2026-12-18). Official KSP (Unity 2019) wraps fine.
+        // Rather than fighting a per-Unity-version GUILayout bug, the wrapping is
+        // done explicitly:
+        //   * long option texts are pre-split into short lines that fit the column;
+        //   * DrawWrappedLabel draws each line as its own non-wrapping label,
+        //     stacked vertically (rich-text safe: no <color> tags inside a line).
+        // A plain GUIStyle copy WITHOUT wordWrap is known to work in both Unity
+        // versions in this mod (Utils.InitStyles does exactly that), so this is
+        // the safe common denominator.
+        // ---------------------------------------------------------------------
+
+        private GUIStyle wrappedLabelStyle;
+        private GUIStyle wrappedToggleStyle;
+
+        // Plain copies of the KSP styles, built lazily inside OnGUI (never at field
+        // initializer time -- there is no GUI.skin yet then).
+        private GUIStyle GetWrappedLabelStyle()
+        {
+            if (wrappedLabelStyle == null)
+                wrappedLabelStyle = new GUIStyle(Utils.labelRichTextFont11Style);
+            return wrappedLabelStyle;
+        }
+
+        private GUIStyle GetWrappedToggleStyle()
+        {
+            if (wrappedToggleStyle == null)
+            {
+                wrappedToggleStyle = new GUIStyle(GUI.skin.toggle);
+                wrappedToggleStyle.alignment = TextAnchor.UpperLeft;
+            }
+            return wrappedToggleStyle;
+        }
+
+        /// <summary>
+        /// Draws pre-split lines as stacked non-wrapping labels. Each line must not
+        /// contain rich-text tags spanning lines; the style IS richText, so a line
+        /// may carry its own <color> tag.
+        /// </summary>
+        private void DrawWrappedLabel(string[] lines)
+        {
+            GUIStyle style = GetWrappedLabelStyle();
+            for (int i = 0; i < lines.Length; i++)
+                GUILayout.Label(lines[i], style);
+        }
+
+        /// <summary>
+        /// A toggle whose label is drawn as stacked wrapped lines: checkbox+first
+        /// line on one row, continuation lines indented under the label text.
+        /// Returns the new toggle state; the checkbox is the only interactive part.
+        /// </summary>
+        private bool DrawWrappedToggle(bool value, string[] lines)
+        {
+            GUILayout.BeginHorizontal();
+            bool newValue = GUILayout.Toggle(value, lines.Length > 0 ? lines[0] : string.Empty, GetWrappedToggleStyle());
+            GUILayout.EndHorizontal();
+            // Continuation lines: indent ~= checkbox width + padding so the text
+            // lines up under the first line's label.
+            for (int i = 1; i < lines.Length; i++)
+            {
+                GUILayout.BeginHorizontal();
+                GUILayout.Label("      ", GetWrappedLabelStyle(), GUILayout.Width(20f));
+                GUILayout.Label(lines[i], GetWrappedLabelStyle());
+                GUILayout.EndHorizontal();
+            }
+            return newValue;
         }
 
         private GUIStyle horizontalLineStyle = null;

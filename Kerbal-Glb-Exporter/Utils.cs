@@ -128,7 +128,22 @@ namespace Kerbal_Glb_Exporter
                 return Path.Combine("Kerbal-Glb-Exporter", "PluginData", "Icons");
             }
         }
-        internal static string GetSlicerConfigurationFilePath
+        // Renamed from GetSlicerConfigurationFilePath: the "slicer" name came from
+        // the original print-oriented mod; this fork only saves the output folder
+        // and the debug toggle. See GlbExporterConfiguration for the cfg migration.
+        internal static string GetConfigFilePath
+        {
+            get
+            {
+                return Path.Combine(GetModDir, "PluginData", "GlbExporterConfiguration.cfg");
+            }
+        }
+
+        /// <summary>
+        /// Path of the pre-rename config file, kept only to migrate saved settings
+        /// (output folder, debug mode) once, on first load of the new file.
+        /// </summary>
+        internal static string GetLegacyConfigFilePath
         {
             get
             {
