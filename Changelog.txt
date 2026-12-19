@@ -1,3 +1,10 @@
+0.1.0
+	Fork of Kerbal-3D-Exporter 0.0.4, renamed Kerbal-Glb-Exporter.
+	Added GLB (glTF 2.0 binary) visual export: one node per part with the
+	full transform hierarchy preserved, UV-mapped meshes, PBR materials with
+	embedded PNG textures, emissive glow, and Unity lights as KHR_lights_punctual.
+	The GLB export is in meters at 1:1 scale and deliberately skips the print
+	cleanup/smoothing passes. Print formats (STL/OBJ/3MF/STEP) are unchanged.
 Changelog
 
 0.0.4

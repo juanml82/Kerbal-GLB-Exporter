@@ -1,4 +1,69 @@
-# Kerbal 3D Exporter
+# Kerbal GLB Exporter
+
+A fork of **Kerbal 3D Exporter** (linuxgurugamer) for Kerbal Space Program 1. It keeps every
+print-oriented export format of the original and adds the one the original deliberately left out:
+**GLB (glTF 2.0 binary) visual export** -- the active craft as a full scene graph with per-part
+meshes, UV mapping, PBR materials with embedded textures, emissive glow, and lights.
+
+The GLB export is aimed at Blender: use the 3D view as reference for AI images/videos, re-pose
+animated parts, or just look at your craft with its real textures instead of print geometry.
+
+## What the GLB export adds
+
+- **One node per part**, with the part's internal transform hierarchy preserved -- solar panels,
+  radiators, landing legs and cargo bays arrive as separate, movable nodes in their CURRENT pose
+  (deployed panels export deployed; stowed exports stowed)
+- **UV mapping** carried through from the game meshes (the print pipeline discards UVs)
+- **Materials and textures**: base color maps extracted from KSP shaders and embedded as PNG
+  inside the .glb, plus roughness/metallic hints and `_MainColor` tinting
+- **Emissive glow** from KSP's glow/emissive material properties, lifted above the glTF core
+  clamp with `KHR_materials_emissive_strength` so lit parts actually look lit
+- **Lights** from the craft as `KHR_lights_punctual` (point/spot/directional), with an optional
+  toggle for nearby VAB/SPH environment lights
+- Coordinates in **meters at 1:1 scale, Y-up** (Blender's convention), right-handed -- the print
+  pipeline's millimeter scale and Z-up orientation rotation do NOT apply to the GLB
+- The GLB deliberately **skips** the print pipeline's triangle cleanup, dedup and smoothing:
+  those exist for watertight printing and would punch holes in a visual model
+- Shroud/fairing visibility, part variants, launch clamp exclusion, and the Renderer Diagnostics
+  exclusions all apply to the GLB exactly as they do to the print exports -- the same skip logic
+  is shared, so the two exports always agree about what is in the scene
+
+### What the GLB export does NOT do (yet)
+
+- No AUTOMATIC animation export: KSP has no queryable list of "animations" a part can play (part
+  motion is driven by live action state, and any mod can add movable parts), so there is nothing to
+  enumerate. What IS supported is RECORDING: the "Record Animations" button watches every transform
+  of the craft while you trigger the part actions in game (deploy panels, extend booms, open bays),
+  and the movement is baked into the GLB as standard glTF animation clips (one clip per part, named
+  after it). In Blender they arrive as normal animations -- open the Dope Sheet / NLA Editor and
+  scrub. In-game shader-driven effects (engine glow animations, propellant lines) are approximated
+  by emissive materials.
+- Only the base color texture per material. Normals maps, specular maps, and detail textures are
+  not exported.
+- No uv2/uv3 (detail/decal UV sets).
+- Textures on non-readable runtime textures are skipped (Unity gives no way to recover their
+  pixels); the part still exports, untextured.
+
+### Known issue: skinned-mesh parts (drills)
+
+Parts whose meshes are skinned to a hidden bone hierarchy -- stock's RadialDrill/MiniDrill and
+any modded part that does the same -- export at the correct size and orientation, near the craft,
+but their individual pieces (base, body, rod, head, bits) may not be assembled into the folded
+pose the game shows; in Blender they can appear slightly scattered around the attachment point.
+
+Why: KSP parks those parts' renderer transforms at arbitrary positions/scales (some at
+(13, -74, 0) with scale 0.1!) and the geometry is placed by bones that do not follow the
+transform hierarchy in a way recoverable from the public API on KSP's Unity version. The exporter
+bakes each skinned mesh with Unity's own skinning math (`boneWorld * bindPose^-1`), which is
+correct per piece but cannot reconstruct the inter-piece assembly for these parts. Everything
+else (static meshes, materials, lights, recorded animations) is unaffected.
+
+Workaround in Blender: the pieces of a drill arrive as separate sibling nodes under the part
+group -- select them and reassemble by hand, or delete them if you do not need the drill. The
+KSP.log lists every skinned renderer baked per export (`Skinned bake:` lines) so the affected
+nodes are identifiable.
+
+## The original print export (unchanged)
 
 A Kerbal Space Program 1 editor/flight plugin for exporting the currently loaded (or active) craft as a 3D model suitable for visualization and 3D printing.
 
@@ -10,6 +75,7 @@ A Kerbal Space Program 1 editor/flight plugin for exporting the currently loaded
   - Wavefront OBJ
   - 3MF (3D Manufacturing Format)
   - STEP / .stp (ISO 10303 AP214, faceted B-rep, for CAD rather than printing)
+  - **GLB (glTF 2.0 binary) -- visual export for Blender: parts, UVs, materials, textures, lights**
   - Export any combination of formats in one run
 - Adjustable export scale
 - **Export orientation**, so a rocket that stands up in the VAB stands up in the slicer instead of lying on its side
@@ -36,9 +102,9 @@ Install the mod into your KSP installation:
 
 ```
 GameData/
-  Kerbal-3D-Exporter/
+  Kerbal-Glb-Exporter/
     Plugins/
-      Kerbal-3D-Exporter.dll
+      Kerbal-Glb-Exporter.dll
     Icons/
       toolbar-icon.png
       toolbar-icon-24.png
@@ -294,7 +360,7 @@ the export running against a stale list.
 
 ## shroud-exclusions.txt (currently disabled)
 
-Optional file at `GameData/Kerbal-3D-Exporter/shroud-exclusions.txt`.
+Optional file at `GameData/Kerbal-Glb-Exporter/shroud-exclusions.txt`.
 
 Lets you specify additional PartName/Path/Material tokens to treat as shroud/fairing geometry. Applies only when shrouds/fairings are being hidden for that part or engine (i.e., it refines the shroud-hiding heuristics—it is not a general-purpose always-exclude list).
 
@@ -305,7 +371,7 @@ Use the generated `*_mesh_diagnostics.txt` file to find the exact tokens to add.
 All exported files are written to:
 
 ```
-GameData/Kerbal-3D-Exporter/Models/
+GameData/Kerbal-Glb-Exporter/Models/
 ```
 
 **Example (from the VAB/SPH):**
