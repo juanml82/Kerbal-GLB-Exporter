@@ -266,15 +266,16 @@ namespace Kerbal_Glb_Exporter
                         GUILayout.Space(4);
                         glbExportTransparentMaterials = DrawWrappedToggle(glbExportTransparentMaterials, new[]
                         {
-                            "Export glass as transparent",
+                            "Make glass materials transparent",
                             "(cockpit windows)"
                         });
                         DrawWrappedLabel(new[]
                         {
-                            "Cockpit INTERIORS are never exported",
-                            "(they are not part of the flight scene);",
-                            "transparent windows show through to",
-                            "the hull's inner shell."
+                            "Glass materials are always named",
+                            "... [glass] in the file, even when",
+                            "opaque: cockpit interiors are never",
+                            "exported, so transparent windows would",
+                            "only show the hull's inner shell."
                         });
 
                         GUILayout.Space(8);

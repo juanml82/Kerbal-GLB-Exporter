@@ -42,15 +42,15 @@ namespace Kerbal_Glb_Exporter
         public bool UseLowestPointAsOrigin = false;
 
         /// <summary>
-        /// When true, materials whose Unity render queue marks them as transparent
-        /// (Queue >= 2000: Geometry/Window glass, KSP/Alpha/Cutoff window cutouts,
-        /// Textures Unlimited transparent variants, ...) export with alphaMode BLEND
-        /// instead of being forced opaque. In game these surfaces blend or cut out;
-        /// the default behavior flattens them to solid so DDS mask alpha never makes
-        /// an opaque-looking part ghostly. With this on, cockpit/window glass exports
-        /// as actual glass the user can retint or make reflective in Blender. NOTE:
-        /// cockpit INTERIORS are not part of the flight scene and are never exported
-        /// either way -- transparent windows show through to the hull's inner shell.
+        /// When true, glass materials (Unity render queue above the opaque Geometry
+        /// queue: cockpit windows, KSP/Alpha/Cutoff cutouts, TU transparent
+        /// variants) export with alphaMode BLEND instead of being forced opaque.
+        /// OFF BY DEFAULT on purpose: cockpit interiors are NOT part of the flight
+        /// scene and are never exported, so truly transparent windows would only
+        /// show the hull's inner shell -- opaque is the faithful default.
+        /// Regardless of this flag, glass materials are always NAMED with a
+        /// " [glass]" suffix in the GLB, so they are trivial to find and retint /
+        /// make reflective / delete in Blender.
         /// </summary>
         public bool ExportTransparentMaterials = false;
 
@@ -1462,8 +1462,10 @@ namespace Kerbal_Glb_Exporter
             // transparent queue). Testing renderQueue > 2000 catches all of them
             // without touching ordinary hull; the upper bound excludes the Effects
             // queue (4000+: particles, flares) which is not surface glass.
+            // Detection runs ALWAYS (the toggle only decides transparency, the
+            // " [glass]" name marker is emitted either way).
             bool glassQueue = false;
-            if (options.ExportTransparentMaterials && !isTuTransparent)
+            if (!isTuTransparent)
             {
                 try
                 {
@@ -1477,7 +1479,10 @@ namespace Kerbal_Glb_Exporter
                 }
             }
 
-            bool opaqueMaterial = vm.A >= 0.999f && !isTuTransparent && !glassQueue;
+            // Glass keeps its texture alpha ONLY when the user opted into
+            // transparent glass; otherwise it is flattened opaque like any hull.
+            bool glassTransparent = glassQueue && options.ExportTransparentMaterials;
+            bool opaqueMaterial = vm.A >= 0.999f && !isTuTransparent && !glassTransparent;
             if (glassQueue)
                 vm.IsGlass = true;
             GlbTextureWriter.ExtractedTexture? extracted =

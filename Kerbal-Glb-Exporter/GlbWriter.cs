@@ -603,13 +603,13 @@ namespace Kerbal_Glb_Exporter
                 if (mat == null)
                     mat = new VisualMaterial();
 
-                // Glass (opt-in): the collector flagged the material as glass because
-                // its Unity render queue sits above the opaque Geometry queue (cockpit
-                // windows, KSP/Alpha/Cutoff cutouts). A moderate alpha reads as glass
-                // in Blender's default look and stays fully editable there; the
-                // texture's real alpha is preserved (the collector skipped the
-                // force-opaque extraction) and reinforces BLEND via the texture.
-                if (mat.IsGlass && mat.A >= 1f)
+                // Glass, TRANSPARENT mode only (opt-in): with the toggle on the
+                // collector preserved the texture's real alpha and a moderate base
+                // alpha makes the material read as glass in Blender's default look,
+                // fully editable there. With the toggle OFF the material stays
+                // opaque (the faithful default: cockpit interiors are not exported)
+                // and only carries the " [glass]" name marker above.
+                if (mat.IsGlass && mat.A >= 1f && mat.BaseColorTextureHasAlpha)
                     mat.A = 0.35f;
 
                 var pbr = new Dictionary<string, object>
@@ -622,6 +622,17 @@ namespace Kerbal_Glb_Exporter
                 var material = new Dictionary<string, object>();
                 if (!string.IsNullOrEmpty(mat.Name))
                     material["name"] = mat.Name;
+
+                // Glass marker: glass materials (detected by Unity render queue in
+                // the collector) always carry a " [glass]" suffix, whether or not
+                // they export transparent. Cockpit interiors are never exported,
+                // so opaque windows are the faithful default -- the suffix exists
+                // so the user can find every glass material in Blender's material
+                // list at a glance and retint / make reflective / delete it.
+                if (mat.IsGlass)
+                    material["name"] = material.ContainsKey("name")
+                        ? (string)material["name"] + " [glass]"
+                        : "glass";
 
                 // Emissive handling, with two validator constraints in mind:
                 //  1. emissiveFactor must live at the MATERIAL level, not inside

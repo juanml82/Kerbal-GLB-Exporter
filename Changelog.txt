@@ -2,10 +2,11 @@
 	Fix: stock materials with a zero-alpha _Color (the M1-3 Pod and others)
 	exported fully transparent; opacity now comes from _Opacity, never from
 	the color's alpha channel.
-	New option "Export glass as transparent": cockpit windows and other
-	transparent-queue materials export as alphaMode BLEND instead of being
-	forced opaque. Cockpit interiors are still not exported (they are not
-	part of the flight scene) -- see README.
+	Glass materials (cockpit windows, KSP/Alpha/Cutoff cutouts) are detected
+	by render queue and named with a " [glass]" suffix in the GLB, always;
+	they export opaque by default (cockpit interiors are not exported), and
+	the new "Make glass materials transparent" toggle exports them as
+	alphaMode BLEND instead -- see README.
 
 0.2.1
 	Recorded animation export, hardened against parts whose animation module
