@@ -1,10 +1,10 @@
 # Kerbal GLB Exporter
 
 Export your Kerbal Space Program craft as a **GLB (glTF 2.0 binary)** model, ready for
-**Blender** and other 3D applications: every part as a separate mesh, UV maps, PBR materials
-with embedded textures, emissive glow, lights, and animations you record in game.
+**Blender** and other 3D applications **and then make videos or images in ways which are just not possible by using the game for recording. With this mod, the full features of 3D animation software, as well as potential AI workflows, are at your disposal.**
+Every part is a separate mesh with UV maps and PBR materials with embedded textures, emissive glow, lights, and animations you record in-game, before exporting.
 
-A fork of **[Kerbal 3D Exporter](https://github.com/linuxgurugamer/Kerbal-3D-Exporter)** by
+This mod is a fork of **[Kerbal 3D Exporter](https://github.com/linuxgurugamer/Kerbal-3D-Exporter)** by
 linuxgurugamer, reoriented from 3D printing to visual 3D export. The print-oriented formats
 (STL/OBJ/3MF/STEP) were removed from this fork; if you want printable models, use the original
 mod alongside this one -- both can be installed at the same time (different GameData folders).
@@ -25,6 +25,7 @@ mod alongside this one -- both can be installed at the same time (different Game
 - **Textures Unlimited support**: when a material is driven by TU, its effective opacity,
   emissive and recoloring are baked into the exported texture instead of the raw shader
   input, so TU camos and transparent panels export with what you actually see in game.
+  This includes support for TURD, Lazy Painter and Reforged Redux - all three were tested.
 - **Emissive glow** from KSP's glow/emissive material properties, lifted above the glTF core
   clamp with `KHR_materials_emissive_strength` so lit parts actually look lit, with an
   adjustable boost factor.
@@ -33,12 +34,6 @@ mod alongside this one -- both can be installed at the same time (different Game
   for nearby VAB/SPH environment lights. Note: glTF lights only render in **Rendered**
   shading (Blender's Material Preview/Rendered viewport modes, or F12) -- Solid shading
   never shows them.
-- **Glass materials are tagged**: materials that render in a transparent queue in game
-  (glass canopies, transparent panels) get a ` [glass]` suffix on their GLB material name
-  -- one click in Blender's material list finds them, ready to retint, make reflective or
-  delete. They export OPAQUE by default (faithful: cockpit interiors are not exported, see
-  Known limitations); the "Make glass materials transparent" toggle makes them
-  `alphaMode: BLEND` instead, for when you model the cabin yourself.
 - **Recorded animations**: press Record in game, trigger the part actions (deploy panels,
   extend booms, open bays), and the movement is baked into the .glb as standard glTF
   animation clips -- one clip per moving part, named after it. See
@@ -55,10 +50,9 @@ mod alongside this one -- both can be installed at the same time (different Game
 
 ## Known limitations
 
-### Skinned-mesh parts (drills)
+### Skinned-mesh parts (drills, solar panels, DMagic's laser experiment and, critically, **Kerbals**)
 
-Parts whose meshes are skinned to a hidden bone hierarchy -- stock's RadialDrill/MiniDrill
-and any modded part that does the same -- export at the correct size and orientation, near
+Parts whose meshes are skinned to a hidden bone hierarchy export at the correct size and orientation, near
 the craft, but their individual pieces may not be assembled into the folded pose the game
 shows; in Blender they can appear scattered around the attachment point.
 
@@ -73,39 +67,30 @@ To keep the export well-behaved, skinned bakes are excluded from the pivot/floor
 -- a mis-baked panel can never drag the craft's origin somewhere far away.
 
 Workaround in Blender: the pieces arrive as separate sibling nodes under the part group --
-select them and reassemble by hand, or delete them if you do not need the drill. The KSP.log
+select them and reassemble yourself. The KSP.log
 lists every skinned renderer baked per export (`Skinned bake:` lines) so the affected nodes
 are identifiable.
+Not all parts may be recoverable/easily edited in Blender. Dmagic's surface laser experiment exports its probes as a giant torus that's probably best deleted. Parts of the solar panels may straight up be missing.
+#### Kerbals
+The top of the head, the parachute and the EVA jetpack export properly. Everything else does not. As internals aren't exported, kerbals inside a ship simply aren't exported, so that's not a concern. But those outside, in an external seat, or just captured on EVA, don't produce an usable mesh. I recommend just deleting them and replacing them with kerbal models you may find in sketchfab or other 3d model sharing sites. Another benefit of getting them there is that you're likely to find them already rigged.
 
-### Secondary motion phases (solar-panel sun tracking)
 
-A recording captures whatever motion happens while it is running. Some parts have a SECOND
-motion phase driven separately from the deploy action -- the stock large solar panels
-(OX-STATIV), for example, first extend along their hinge and then, once deployed, rotate
-about their own axis to track the sun. If you only trigger the deploy during the recording,
-the clip contains the extension but not the sun-tracking rotation; add that second rotation
-by hand in Blender, or trigger both phases during one recording session.
 
 ### Cockpit interiors
 
 Cockpit interiors (instrument panels, seats, kerbals) are NOT exported: they live in KSP's
 separate "internal" scene, which only exists while you are physically inside the cockpit --
-the flight scene the exporter reads contains only the exterior model. Note that STOCK cockpit
-windows are not separate glass materials: they are cutout quads painted into the part's hull
-texture, indistinguishable from other painted trim at the material level, so they are not
-tagged or made transparent. In Blender, select the window faces and assign them a material of
-your own. For kerbal figures, importing models from Sketchfab or similar is the usual
-workflow.
+the flight scene the exporter reads contains only the exterior model.
+
+Adding them is in the To-Do list.
 
 ### Other
 
-- Only the base color texture per material. Normals maps, specular maps, and detail
-  textures are not exported.
-- No uv2/uv3 (detail/decal UV sets).
 - Textures on non-readable runtime textures are skipped (Unity gives no way to recover
   their pixels); the part still exports, untextured.
 - In-game shader-driven effects (engine glow animations, propellant lines) are approximated
   by emissive materials, not animations.
+- Engine plumes are not exported, you'll need to recreate them in Blender or your 3D app of choice.
 
 ## Animation recording
 
@@ -135,6 +120,20 @@ Practical notes:
   ends, or on a 120 s hard timeout, or when you press Stop Recording.
 - A part that never moves during the session produces no clip for it.
 - Recording works in the editor and in flight.
+
+## Secondary motion phases (solar-panel sun tracking)
+
+A recording captures whatever motion happens while it is running. Some parts have a SECOND
+motion phase driven separately from the deploy action -- the stock large solar panels
+(OX-STATIV), for example, first extend along their hinge and then, once deployed, rotate
+about their own axis to track the sun. If you only trigger the deploy during the recording,
+the clip contains the extension but not the sun-tracking rotation; add that second rotation
+by hand in Blender, or trigger both phases during one recording session.
+
+### Tested modules
+
+ModuleAnimateGeneric and ModuleAnimationGroup where both tested in a few parts. ModuleB9AnimateBase was not tested at all.
+Don't count on animations capture to be fully reliable - it's not.
 
 ## Installation
 
@@ -205,5 +204,4 @@ KSP Retooled (Unity 6); no special build is needed for it.
 - Licensed under **GPLv3** (see LICENSE.md), same as the original.
 - Kerbal Space Program is © Squad / Private Division.
 
-**AI applications were used in the development of this project:** Claude.ai, ChatGPT,
-GitHub Copilot.
+**Vibecoded (I'm no developer) using Qwen 4 35B A3B running locally**
