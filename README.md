@@ -206,4 +206,10 @@ KSP Retooled (Unity 6); no special build is needed for it.
 - Licensed under **GPLv3** (see LICENSE.md), same as the original.
 - Kerbal Space Program is © Squad / Private Division.
 
-**Vibecoded (I'm no developer) using Qwen 4 35B A3B running locally**
+Vibecoded (I'm no developer) using Qwen 4 35B A3B running locally
+
+## Support
+
+If you find this useful, consider buying me a coffee ☕
+
+<a href="https://ko-fi.com/juanml82"> <img src="https://ko-fi.com/img/githubbutton_sm.svg" alt="Buy me a coffee on Ko-fi" /> </a>
