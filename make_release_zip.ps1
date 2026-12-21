@@ -19,7 +19,19 @@ if (-not (Test-Path $dll)) { throw "DLL not found at $dll - build and deploy fir
 $mod = $version.NAME  # Kerbal-Glb-Exporter
 $stage = Join-Path $env:TEMP "kge_release_$ver"
 if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
-$dest = Join-Path $stage "GameData\$mod"
+# NOTE: Compress-Archive stores backslash separators (a known quirk), which breaks
+# extraction on Linux/macOS. Build with System.IO.Compression instead, which
+# always uses forward slashes as the zip spec requires.
+Add-Type -AssemblyName System.IO.Compression
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$releaseDir = Join-Path $root 'release'
+New-Item -ItemType Directory -Path $releaseDir -Force | Out-Null
+$zip = Join-Path $releaseDir "Kerbal-Glb-Exporter-$ver.zip"
+if (Test-Path $zip) { Remove-Item $zip -Force }
+$archive = [IO.Compression.ZipFile]::Open($zip, [IO.Compression.ZipArchiveMode]::Create)
+try {
+    $stageRoot = Join-Path $stage 'GameData'
+    $dest = Join-Path $stageRoot $mod
 New-Item -ItemType Directory -Path $dest, "$dest\Plugins", "$dest\PluginData\Icons", "$dest\MMPatches" -Force | Out-Null
 
 Copy-Item $dll "$dest\Plugins\"
@@ -28,12 +40,14 @@ Copy-Item (Join-Path $root 'Changelog.cfg') $dest
 Copy-Item (Join-Path $root 'Kerbal-Glb-Exporter.version') $dest
 Copy-Item (Join-Path $kspGameData 'PluginData\Icons\*.*') "$dest\PluginData\Icons\"
 Copy-Item (Join-Path $kspGameData 'MMPatches\*.*') "$dest\MMPatches\"
+Copy-Item (Join-Path $root 'README.md') $dest
 
-$releaseDir = Join-Path $root 'release'
-New-Item -ItemType Directory -Path $releaseDir -Force | Out-Null
-$zip = Join-Path $releaseDir "Kerbal-Glb-Exporter-$ver.zip"
-if (Test-Path $zip) { Remove-Item $zip -Force }
-
-Compress-Archive -Path (Join-Path $stage 'GameData') -DestinationPath $zip
-Remove-Item $stage -Recurse -Force
+    Get-ChildItem $stageRoot -Recurse -File | ForEach-Object {
+        $rel = 'GameData/' + $_.FullName.Substring($stageRoot.Length + 1).Replace('\', '/')
+        [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $_.FullName, $rel) | Out-Null
+    }
+} finally {
+    $archive.Dispose()
+    Remove-Item $stage -Recurse -Force
+}
 Write-Host "Release zip: $zip"

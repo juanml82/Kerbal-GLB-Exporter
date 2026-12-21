@@ -1,9 +1,9 @@
 {
   "NAME": "Kerbal-Glb-Exporter",
   "URL": "https://spacedock.info/mod/0/PLACEHOLDER",
-  "DOWNLOAD": "https://github.com/PLACEHOLDER/Kerbal-Glb-Exporter/releases",
+  "DOWNLOAD": "https://github.com/juanml82/Kerbal-Glb-Exporter/releases",
   "GITHUB": {
-    "USERNAME": "PLACEHOLDER",
+    "USERNAME": "juanml82",
     "REPOSITORY": "Kerbal-Glb-Exporter",
     "ALLOW_PRE_RELEASE": false
   },
