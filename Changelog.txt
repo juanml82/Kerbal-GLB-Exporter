@@ -6,11 +6,16 @@
 	Fix: stock materials with a zero-alpha _Color (the M1-3 Pod and others)
 	exported fully transparent; opacity now comes from _Opacity, never from
 	the color's alpha channel.
-	Glass materials (cockpit windows, KSP/Alpha/Cutoff cutouts) are detected
-	by render queue and named with a " [glass]" suffix in the GLB, always;
-	they export opaque by default (cockpit interiors are not exported), and
-	the new "Make glass materials transparent" toggle exports them as
-	alphaMode BLEND instead -- see README.
+	Transparent-queue materials (glass canopies, transparent panels) are
+	named with a " [glass]" suffix in the GLB, always; they export opaque
+	by default (cockpit interiors are not exported), and the new "Make
+	glass materials transparent" toggle exports them as alphaMode BLEND
+	instead -- see README.
+	Fix: flag decals exported with the hull material and upside down;
+	FlagDecal modules assign their material per renderer instance (now
+	read) and their runtime texture is top-down (UV flip skipped).
+	Fix: unnamed materials ("No Name") now fall back to the owning
+	mesh/part name instead of exporting as "No Name".
 
 0.2.1
 	Recorded animation export, hardened against parts whose animation module

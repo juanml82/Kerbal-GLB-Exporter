@@ -33,13 +33,12 @@ mod alongside this one -- both can be installed at the same time (different Game
   for nearby VAB/SPH environment lights. Note: glTF lights only render in **Rendered**
   shading (Blender's Material Preview/Rendered viewport modes, or F12) -- Solid shading
   never shows them.
-- **Glass materials are tagged**: cockpit windows and other transparent-queue materials
-  (KSP/Alpha/Cutoff cutouts, TU transparent variants) are detected by their Unity render
-  queue and their GLB material names get a ` [glass]` suffix -- one click in Blender's
-  material list finds them all, ready to retint, make reflective or delete. They export
-  OPAQUE by default (faithful: cockpit interiors are not exported, see Known limitations);
-  the "Make glass materials transparent" toggle makes them `alphaMode: BLEND` instead, for
-  when you model the cabin yourself.
+- **Glass materials are tagged**: materials that render in a transparent queue in game
+  (glass canopies, transparent panels) get a ` [glass]` suffix on their GLB material name
+  -- one click in Blender's material list finds them, ready to retint, make reflective or
+  delete. They export OPAQUE by default (faithful: cockpit interiors are not exported, see
+  Known limitations); the "Make glass materials transparent" toggle makes them
+  `alphaMode: BLEND` instead, for when you model the cabin yourself.
 - **Recorded animations**: press Record in game, trigger the part actions (deploy panels,
   extend booms, open bays), and the movement is baked into the .glb as standard glTF
   animation clips -- one clip per moving part, named after it. See
@@ -91,10 +90,11 @@ by hand in Blender, or trigger both phases during one recording session.
 
 Cockpit interiors (instrument panels, seats, kerbals) are NOT exported: they live in KSP's
 separate "internal" scene, which only exists while you are physically inside the cockpit --
-the flight scene the exporter reads contains only the exterior model. Windows export as
-opaque materials named `... [glass]` by default; the "Make glass materials transparent"
-toggle makes them see-through, but looking through them shows the hull's inner shell, not a
-furnished cabin. For kerbal figures, importing models from Sketchfab or similar is the usual
+the flight scene the exporter reads contains only the exterior model. Note that STOCK cockpit
+windows are not separate glass materials: they are cutout quads painted into the part's hull
+texture, indistinguishable from other painted trim at the material level, so they are not
+tagged or made transparent. In Blender, select the window faces and assign them a material of
+your own. For kerbal figures, importing models from Sketchfab or similar is the usual
 workflow.
 
 ### Other
