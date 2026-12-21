@@ -604,12 +604,15 @@ namespace Kerbal_Glb_Exporter
                     mat = new VisualMaterial();
 
                 // Glass, TRANSPARENT mode only (opt-in): with the toggle on the
-                // collector preserved the texture's real alpha and a moderate base
-                // alpha makes the material read as glass in Blender's default look,
-                // fully editable there. With the toggle OFF the material stays
-                // opaque (the faithful default: cockpit interiors are not exported)
-                // and only carries the " [glass]" name marker above.
-                if (mat.IsGlass && mat.A >= 1f && mat.BaseColorTextureHasAlpha)
+                // collector preserved the texture's real alpha. Materials whose
+                // alpha is a CUTOUT MASK (KSP/Alpha/Cutoff _Cutoff -- stock windows)
+                // keep base alpha 1: the texture's own holes do the transparency
+                // and BLEND respects them. Queue-based glass (no cutout mask)
+                // gets a moderate uniform alpha so it reads as glass in Blender's
+                // default look. With the toggle OFF everything stays opaque (the
+                // faithful default: cockpit interiors are not exported) and only
+                // carries the " [glass]" name marker above.
+                if (mat.IsGlass && mat.A >= 1f && mat.BaseColorTextureHasAlpha && !mat.IsCutoutGlass)
                     mat.A = 0.35f;
 
                 var pbr = new Dictionary<string, object>

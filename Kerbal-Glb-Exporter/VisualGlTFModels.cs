@@ -305,10 +305,20 @@ namespace Kerbal_Glb_Exporter
         public int EmissiveTextureIndex = -1;
 
         /// <summary>
+        /// True when the glass material's transparency is a CUTOUT MASK in the
+        /// texture (KSP/Alpha/Cutoff _Cutoff in 0..1 -- stock windows punch holes
+        /// through the hull texture). The writer keeps base alpha at 1 for these
+        /// so only the texture's holes go transparent, instead of tinting the
+        /// whole surface uniformly.
+        /// </summary>
+        public bool IsCutoutGlass = false;
+
+        /// <summary>
         /// True when the material was detected as GLASS (Unity render queue above
-        /// the opaque Geometry queue) with the transparent-materials export option
-        /// enabled. Such materials export with alphaMode BLEND and a slightly
-        /// translucent base color alpha so Blender shows them as actual glass.
+        /// the opaque Geometry queue, or an alpha-test cutout mask). Always
+        /// reflected in the material's name with a " [glass]" suffix; with the
+        /// transparent-materials export option enabled it also exports as
+        /// alphaMode BLEND.
         /// </summary>
         public bool IsGlass = false;
 

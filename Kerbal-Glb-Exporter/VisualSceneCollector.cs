@@ -1505,12 +1505,30 @@ namespace Kerbal_Glb_Exporter
                 }
             }
 
+            // CUTOUT detection (the real stock windows): KSP's alpha-test shaders
+            // (KSP/Alpha/Cutoff, _Cutoff between 0 and 1) punch holes through their
+            // main texture -- that is how the Mk1-3Pod window quad, the flag and
+            // the docking decals work, all sharing one hull texture with alpha
+            // masks. The renderQueue test misses them (alpha-TEST materials can
+            // sit in the Geometry queue) and it false-positives on unrelated
+            // transparent-queue decals. _Cutoff in (0,1) is the signature of a
+            // material whose texture alpha is a CUTOUT: always mark it glass, and
+            // when the transparency toggle is on, preserve the texture alpha so
+            // the holes come through as holes (alphaMode BLEND + MASK-like look).
+            float cutoff;
+            bool cutout = !isTuTransparent &&
+                GlbTextureWriter.TryGetCutoff(mat, out cutoff) &&
+                cutoff > 0f && cutoff < 1f;
+
             // Glass keeps its texture alpha ONLY when the user opted into
             // transparent glass; otherwise it is flattened opaque like any hull.
-            bool glassTransparent = glassQueue && options.ExportTransparentMaterials;
+            bool glassTransparent = (glassQueue || cutout) && options.ExportTransparentMaterials;
             bool opaqueMaterial = vm.A >= 0.999f && !isTuTransparent && !glassTransparent;
-            if (glassQueue)
+            if (glassQueue || cutout)
+            {
                 vm.IsGlass = true;
+                vm.IsCutoutGlass = cutout;
+            }
             GlbTextureWriter.ExtractedTexture? extracted =
                 GlbTextureWriter.TryExtract(mat, "tex|" + instanceId.ToString(), opaqueMaterial);
 

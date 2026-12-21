@@ -371,6 +371,34 @@ namespace Kerbal_Glb_Exporter
         }
 
         /// <summary>
+        /// The _Cutoff value of KSP's alpha-test shaders (KSP/Alpha/Cutoff and
+        /// friends -- the stock cockpit WINDOW material is one of them). Returns
+        /// -1 when the property is missing or unreadable. A value strictly
+        /// between 0 and 1 means the shader alpha-TESTS its main texture: the
+        /// texture's alpha channel is a CUTOUT MASK (holes), which is exactly how
+        /// stock windows punch through the hull texture.
+        /// </summary>
+        internal static bool TryGetCutoff(Material material, out float cutoff)
+        {
+            cutoff = -1f;
+            if (material == null)
+                return false;
+            try
+            {
+                if (material.HasProperty("_Cutoff"))
+                {
+                    cutoff = material.GetFloat("_Cutoff");
+                    return true;
+                }
+            }
+            catch (Exception)
+            {
+                cutoff = -1f;
+            }
+            return false;
+        }
+
+        /// <summary>
         /// Extracts the EMISSIVE MASK texture from a Unity material (the map the
         /// in-game shader multiplies the emissive color by -- e.g. a cockpit's
         /// instrument glow). Returns null when the material has no such map or its
