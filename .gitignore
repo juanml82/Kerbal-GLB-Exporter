@@ -5,6 +5,11 @@
 build_log*.txt
 .vs/
 
+# Personal working material (screenshots, reference photos, source art)
+Captura de pantalla*.png
+foto-ksp*.jpeg
+*.psd
+
 # Internal working notes (not for public consumption)
 HANDOFF.md
 

@@ -1244,19 +1244,48 @@ namespace Kerbal_Glb_Exporter
             // from inside the engine for some effect materials (e.g. 'Flare (Instance)')
             // whose HasProperty disagrees with GetColor. These are cosmetic props, so any
             // failure just keeps the material's default color; it must not abort the export.
-            Color color = mat.color;
+            Color color;
+            try { color = mat.color; }
+            catch (Exception) { color = Color.white; }
+            // The ALPHA of the combined color is NOT the combined alphas: multiplying
+            // mat.color.a * _Color.a zeroes the result whenever either side leaves .a
+            // at 0, which stock KSP materials (and KSP Retooled's reimported ones)
+            // do routinely -- the stock shader multiplies _Color.rgb only and takes
+            // opacity from _Opacity, never from the color's alpha channel. Copying
+            // that zero alpha here exported the part fully transparent (M1-3 Pod:
+            // baseColorFactor [1,1,1,0] + BLEND). So: RGB is combined as before, but
+            // the alpha is tracked separately -- it is only meaningful for TU
+            // transparent materials (handled below via _Opacity), and elsewhere it
+            // stays 1 unless _Opacity says otherwise.
+            //
+            // TU transparent exception: there the user's transparency IS _Color.a
+            // (shader: o.Alpha = _Opacity * _Color.a * color.a), so that alpha is
+            // preserved below instead of being forced to 1.
             try
             {
                 if (mat.HasProperty("_MainColor"))
-                    color = mat.color * mat.GetColor("_MainColor");
+                    color = new Color(mat.color.r * mat.GetColor("_MainColor").r,
+                                      mat.color.g * mat.GetColor("_MainColor").g,
+                                      mat.color.b * mat.GetColor("_MainColor").b,
+                                      1f);
                 else if (mat.HasProperty("_Color"))
-                    color = mat.color * mat.GetColor("_Color");
+                    color = new Color(mat.color.r * mat.GetColor("_Color").r,
+                                      mat.color.g * mat.GetColor("_Color").g,
+                                      mat.color.b * mat.GetColor("_Color").b,
+                                      1f);
+                else
+                    color = new Color(mat.color.r, mat.color.g, mat.color.b, 1f);
             }
             catch (Exception e)
             {
                 Log.Warning("[KerbalGlbExporter] Color property read failed for material " +
                     (mat != null ? mat.name : "<null>") + ": " + e.Message + " (using default color)");
             }
+
+            // For TU transparent materials keep the combined color's alpha: it is
+            // genuine, user-set transparency in that workflow.
+            if (isTuTransparent)
+                vm.A = Mathf.Clamp01(color.a);
 
             // glTF requires baseColorFactor components in 0..1 (the Khronos validator
             // rejects anything above with VALUE_NOT_IN_RANGE, and Blender refuses to
@@ -1266,7 +1295,7 @@ namespace Kerbal_Glb_Exporter
             vm.R = Mathf.Clamp01(color.r);
             vm.G = Mathf.Clamp01(color.g);
             vm.B = Mathf.Clamp01(color.b);
-            vm.A = Mathf.Clamp01(color.a);
+            vm.A = 1f;
 
             // Textures Unlimited opaque shaders compute o.Alpha = _Opacity ONLY -- they
             // never read _Color.a (only the TU/Transparent/* variants do, and those are
@@ -1285,6 +1314,17 @@ namespace Kerbal_Glb_Exporter
                     catch (Exception) { opacity = 1f; }
                 }
                 vm.A = Mathf.Clamp01(opacity);
+            }
+            else if (!isTuTransparent && SafeHasProperty(mat, "_Opacity"))
+            {
+                // Stock KSP: _Opacity is the part-highlight/thermal knob (1.0 in
+                // normal rendering, <1 while a part is highlighted/decaying).
+                // Never let a stale low value export a fully transparent part.
+                float opacity = 1f;
+                try { opacity = mat.GetFloat("_Opacity"); }
+                catch (Exception) { opacity = 1f; }
+                if (opacity < 1f)
+                    vm.A = Mathf.Clamp01(opacity);
             }
 
             // Roughness / metallic. KSP shaders rarely expose PBR values; fall back to
