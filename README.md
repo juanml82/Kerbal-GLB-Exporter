@@ -9,7 +9,9 @@ linuxgurugamer, reoriented from 3D printing to visual 3D export. The print-orien
 (STL/OBJ/3MF/STEP) were removed from this fork; if you want printable models, use the original
 mod alongside this one -- both can be installed at the same time (different GameData folders).
 
-![The exporter window](Captura%20de%20pantalla%202026-12-17%20003457%20(1).png)
+> **[▶ Watch the demo video (MP4)](GLB-Exporter.mp4)** — export a craft in-game and open the result in Blender.
+
+![The exporter window](Captura%20de%20pantalla%202026-12-21%20003724%20(1).png)
 
 ## What you get in the .glb
 
