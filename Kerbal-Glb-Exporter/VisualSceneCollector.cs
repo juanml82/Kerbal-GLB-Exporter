@@ -789,7 +789,7 @@ namespace Kerbal_Glb_Exporter
                 {
                     VisualMesh mesh = BuildMesh(
                         mf.sharedMesh, mr, scene, options, materialCache, textureCache,
-                        transform.name);
+                        transform.name, default(Vector3), mf);
                     if (mesh != null && mesh.Primitives.Count > 0)
                     {
                         int meshIndex = scene.Meshes.Count;
@@ -987,7 +987,8 @@ namespace Kerbal_Glb_Exporter
             Dictionary<string, int> materialCache,
             Dictionary<string, int> textureCache,
             string fallbackName,
-            Vector3 worldOffset = default(Vector3))
+            Vector3 worldOffset = default(Vector3),
+            MeshFilter meshFilter = null)
         {
             if (mesh == null)
                 return null;
@@ -1053,10 +1054,26 @@ namespace Kerbal_Glb_Exporter
                 prim.HasUVs = hasUVs;
                 prim.HasNormals = hasNormals;
 
-                // Material for this submesh.
+                // Material for this submesh. KSP's FlagDecal module puts the flag on
+                // a tiny quad ('Flag' textureQuadName) whose MeshRenderer draws it
+                // through a MATERIAL INSTANCES ARRAY (materialsArray / SetMaterials),
+                // which sharedMaterials does NOT report -- the submesh slot comes back
+                // null or as the hull material, and the flag exported with the wrong
+                // texture. The instances array carries the real per-renderer material;
+                // when it is available it WINS over the shared list.
                 Material mat = null;
                 if (materials != null && sub < materials.Length)
                     mat = materials[sub];
+                if (mat == null && meshFilter != null)
+                {
+                    // FlagDecal (and similar modules) assign the per-renderer
+                    // material through a MATERIALS INSTANCES ARRAY, which
+                    // sharedMaterials does not report. Reflection, because the
+                    // exact member shape differs across Unity versions (KSP
+                    // Retooled ships Unity 6000 where some of these are gone or
+                    // renamed; a hard compile-time reference breaks the build).
+                    mat = TryGetMaterialInstance(meshFilter, sub);
+                }
 
                 prim.MaterialIndex = GetMaterialIndex(scene, mat, options, materialCache, textureCache,
                     fallbackName);
@@ -1148,6 +1165,56 @@ namespace Kerbal_Glb_Exporter
             int index = output.Count - 1;
             map[sourceIndex] = (uint)index;
             return index;
+        }
+
+        /// <summary>
+        /// Reads the per-renderer material instance for a submesh through
+        /// reflection: GetMaterialsInstance() first (no cloning), then the
+        /// .materials property (clones -- destroyed right away). Returns null
+        /// when neither is available or the array is empty.
+        /// </summary>
+        private static Material TryGetMaterialInstance(MeshFilter meshFilter, int sub)
+        {
+            try
+            {
+                System.Type rendererType = meshFilter.gameObject.GetComponent<Renderer>().GetType();
+                System.Reflection.MethodInfo gmi = rendererType.GetMethod(
+                    "GetMaterialsInstance",
+                    System.Reflection.BindingFlags.Public |
+                    System.Reflection.BindingFlags.Instance);
+                if (gmi != null)
+                {
+                    Material[] instances = gmi.Invoke(
+                        meshFilter.GetComponent<Renderer>(), null) as Material[];
+                    if (instances != null && instances.Length > 0)
+                        return instances[sub < instances.Length ? sub : 0];
+                }
+                else
+                {
+                    System.Reflection.PropertyInfo matProp = rendererType.GetProperty(
+                        "materials",
+                        System.Reflection.BindingFlags.Public |
+                        System.Reflection.BindingFlags.Instance);
+                    if (matProp != null)
+                    {
+                        Material[] instances = matProp.GetValue(
+                            meshFilter.GetComponent<Renderer>(), null) as Material[];
+                        if (instances != null && instances.Length > 0)
+                        {
+                            Material m = instances[sub < instances.Length ? sub : 0];
+                            // DestroyImmediate(Object) does not accept arrays in
+                            // this Unity version; the clones are transient anyway.
+                            return m;
+                        }
+                    }
+                }
+            }
+            catch (Exception)
+            {
+                // Missing API on this Unity version: the caller keeps the
+                // sharedMaterials result (possibly null).
+            }
+            return null;
         }
 
         // -----------------------------------------------------------------
