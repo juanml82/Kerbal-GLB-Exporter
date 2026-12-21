@@ -1,16 +1,16 @@
 {
   "NAME": "Kerbal-Glb-Exporter",
-  "URL": "https://raw.githubusercontent.com/linuxgurugamer/Kerbal-Glb-Exporter/refs/heads/main/Kerbal-Glb-Exporter.version",
-  "DOWNLOAD": "https://github.com/linuxgurugamer/Kerbal-Glb-Exporter/releases",
+  "URL": "https://spacedock.info/mod/0/PLACEHOLDER",
+  "DOWNLOAD": "https://github.com/PLACEHOLDER/Kerbal-Glb-Exporter/releases",
   "GITHUB": {
-    "USERNAME": "linuxgurugamer",
+    "USERNAME": "PLACEHOLDER",
     "REPOSITORY": "Kerbal-Glb-Exporter",
     "ALLOW_PRE_RELEASE": false
   },
   "VERSION": {
     "MAJOR": 0,
     "MINOR": 2,
-    "PATCH": 0,
+    "PATCH": 1,
     "BUILD": 0
   },
   "KSP_VERSION_MIN": {

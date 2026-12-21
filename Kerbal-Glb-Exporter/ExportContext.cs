@@ -13,18 +13,13 @@ namespace Kerbal_Glb_Exporter
         public float GlbEmissiveBoost = 2f;
 
         /// <summary>
-        /// Export origin: false = the craft's root part (classic), true = the craft's
-        /// center of mass (more intuitive pivot; falls back to the root part when the
-        /// CoM is not computable). See VisualSceneCollector.FindCenterOfMassPosition.
+        /// Where Y=0 lands in the exported file. The pivot is ALWAYS the craft's
+        /// center of mass (the hub carries it); this flag only chooses whether the
+        /// LOWEST point sits at Y=0 ("on the floor") or the CoM does (the craft is
+        /// perfectly centered on the origin). See VisualSceneCollector's
+        /// FINAL-GEOMETRY PASS.
         /// </summary>
-        public bool UseCenterOfMassAsOrigin;
-
-        /// <summary>
-        /// If true, positions the craft so its lowest point (minimum Y) sits at Y=0.
-        /// Useful for placing the craft on a ground plane in Blender. Overrides
-        /// UseCenterOfMassAsOrigin when both are true.
-        /// </summary>
-        public bool UseLowestPointAsOrigin;
+        public bool PlaceLowestPointAtY0;
 
         /// <summary>
         /// Recorded animation clips, filled by the RecordAnimations stage (which runs

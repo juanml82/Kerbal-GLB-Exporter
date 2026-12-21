@@ -5,6 +5,20 @@
 build_log*.txt
 .vs/
 
+# Internal working notes (not for public consumption)
+HANDOFF.md
+
+# Local KSP deployment artifacts (built DLLs and test exports)
+GameData/Kerbal-Glb-Exporter/Plugins/
+GameData/Kerbal-Glb-Exporter/Models/
+GameData/Kerbal-Glb-Exporter/README.md
+GameData/Kerbal-Glb-Exporter/Changelog.cfg
+GameData/Kerbal-Glb-Exporter/LICENSE.md
+GameData/Kerbal-Glb-Exporter/Kerbal-Glb-Exporter.version
+
+# Generated release zips
+release/
+
 # User-specific files
 *.suo
 *.user

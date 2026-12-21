@@ -57,8 +57,13 @@ namespace Kerbal_Glb_Exporter
         private bool glbExportLights = true;
         private bool glbExportNearbyLights;
         private float glbEmissiveBoost = 2f;
-        private bool useCenterOfMassAsOrigin;
-        private bool useLowestPointAsOrigin;
+        // Where Y=0 lands in the exported file. The pivot is ALWAYS the craft's
+        // center of mass (user decision 2026-12-20); this only chooses the vertical
+        // placement of the geometry. Cycled by one button instead of two toggles --
+        // the old pair could express three states with two booleans and read as if
+        // they were independent.
+        private enum GroundMode { ComAtOrigin, OnFloor }
+        private GroundMode groundMode = GroundMode.ComAtOrigin;
         private bool showShrouds = true;
         private bool excludeLaunchClamps = true;
 
@@ -271,27 +276,26 @@ namespace Kerbal_Glb_Exporter
                         // into explicit lines (wordWrap is broken under Unity 6000).
                         DrawWrappedLabel(new[]
                         {
-                            "<color=gray>How bright glowing parts appear",
-                            "in the 3D app.</color>"
+                            "How bright glowing parts appear",
+                            "in the 3D app."
                         });
 
-                        // The two "Place model..." options are deliberately TWO LINES
-                        // each: the lines are split by hand because GUIStyle.wordWrap
-                        // collapses to one-character-wide layout under Unity 6000
-                        // (KSP Retooled), which is what forced the horizontal scrollbar.
+                        // ONE button cycling the two placements, replacing the old
+                        // pair of toggles: the pivot is always the center of mass,
+                        // and the only question is where Y=0 lands (the CoM itself,
+                        // or the lowest point "on the floor"). A cycle button cannot
+                        // express an invalid combination.
                         GUILayout.Space(8);
-                        useCenterOfMassAsOrigin = DrawWrappedToggle(useCenterOfMassAsOrigin, new[]
+                        GUILayout.Label("Vertical placement (pivot is always the CoM):");
+                        if (GUILayout.Button(groundMode == GroundMode.ComAtOrigin
+                                ? "Y=0 at the center of mass (click: put on floor)"
+                                : "On the floor: lowest point at Y=0 (click: CoM at Y=0)",
+                                GUILayout.ExpandWidth(true)))
                         {
-                            "Place model origin at center of mass",
-                            "(instead of root part)"
-                        });
-
-                        GUILayout.Space(8);
-                        useLowestPointAsOrigin = DrawWrappedToggle(useLowestPointAsOrigin, new[]
-                        {
-                            "Place model on ground (lowest point at Y=0,",
-                            "overrides center of mass)"
-                        });
+                            groundMode = groundMode == GroundMode.ComAtOrigin
+                                ? GroundMode.OnFloor
+                                : GroundMode.ComAtOrigin;
+                        }
 
                         GUILayout.Space(8);
                         // The animation recording UI is drawn BELOW the two columns (see
@@ -312,9 +316,9 @@ namespace Kerbal_Glb_Exporter
                         });
                         DrawWrappedLabel(new[]
                         {
-                            "<color=gray>Uses whatever Windows has set as the",
+                            "Uses whatever Windows has set as the",
                             "default .glb app (Settings > Default apps).",
-                            "Uncheck to only save the file.</color>"
+                            "Uncheck to only save the file."
                         });
                         openFolderAfterExport = DrawWrappedToggle(openFolderAfterExport, new[]
                         {
@@ -904,8 +908,7 @@ namespace Kerbal_Glb_Exporter
                 glbExportLights,
                 glbExportNearbyLights,
                 glbEmissiveBoost,
-                useCenterOfMassAsOrigin,
-                useLowestPointAsOrigin,
+                groundMode == GroundMode.OnFloor,
                 recordedAnimations,
                 showShrouds,
                 excludeLaunchClamps,
@@ -934,12 +937,17 @@ namespace Kerbal_Glb_Exporter
             // layout to one character under Unity 6000 (KSP Retooled), so wrapping
             // is done by hand (see DrawWrappedLabel).
             GUILayout.Label("<b>Animations</b>", Utils.labelRichTextStyle);
+            // PLAIN TEXT lines: the gray is the style's textColor, not <color>
+            // markup. DrawWrappedLabel draws one label per line, so a tag opened on
+            // line 1 never closes on line 4 (raw markup showed through), and runtime
+            // copies of a rich-text style do not parse tags at all under KSP
+            // Retooled (every line showed its literal "<color=gray>" prefix).
             DrawWrappedLabel(new[]
             {
-                "<color=gray>KSP has no exportable \"animation list\" -- part motion is driven by live action state.",
+                "KSP has no exportable \"animation list\" -- part motion is driven by live action state.",
                 "Record it instead: start recording, trigger the part actions in game",
                 "(deploy panels, extend booms, open bays), and the movement is baked",
-                "into the GLB as standard glTF animations.</color>"
+                "into the GLB as standard glTF animations."
             });
 
             if (animationRecorder == null)
@@ -1006,12 +1014,13 @@ namespace Kerbal_Glb_Exporter
                             channels += recordedAnimations[i].Channels.Count;
                         // Split lines: wordWrap collapses under Unity 6000 (see
                         // DrawWrappedLabel), so the sentence is broken by hand.
-                        DrawWrappedLabel(new[]
-                        {
-                            "<color=lime>" + recordedAnimations.Count + " clip(s), " + channels +
+                        // Drawn with the plain style (the label style below carries
+                        // the lime color instead of a <color> tag).
+                        GUIStyle limeStyle = GetHintLimeStyle();
+                        GUILayout.Label(recordedAnimations.Count + " clip(s), " + channels +
                             " animated transform(s) ready. They will be",
-                            "included in the next export.</color>"
-                        });
+                            limeStyle);
+                        GUILayout.Label("included in the next export.", limeStyle);
 
                         if (GUILayout.Button("Discard", GUILayout.Width(80)))
                         {
@@ -1347,14 +1356,65 @@ namespace Kerbal_Glb_Exporter
 
         private GUIStyle wrappedLabelStyle;
         private GUIStyle wrappedToggleStyle;
+        private GUIStyle hintLabelStyle;
 
-        // Plain copies of the KSP styles, built lazily inside OnGUI (never at field
-        // initializer time -- there is no GUI.skin yet then).
+        // Style for the multi-line hint blocks (DrawWrappedLabel): plain text colored
+        // GRAY through the style's textColor, NOT through <color> markup.
+        //
+        // WHY NOT rich text: under KSP Retooled (Unity 6000) a copied GUIStyle does
+        // not parse rich-text tags even with richText=true re-assigned explicitly on
+        // the instance -- every hint showed its literal "<color=gray>..." markup
+        // (the user's screenshot of 2026-12-19 23:29, taken with the DLL that already
+        // set the flag). The title labels drawn with Utils.labelRichTextStyle DO
+        // parse their <b> tag, so rich text works on styles built in InitStyles but
+        // not on runtime copies -- whatever the mechanism, coloring via textColor is
+        // version-proof. Non-rigid sizing (wordWrap false, no stretch) keeps each
+        // pre-split line at its full text width instead of collapsing under Unity
+        // 6000's layout bug.
+        private GUIStyle GetHintLabelStyle()
+        {
+            if (hintLabelStyle == null)
+            {
+                hintLabelStyle = new GUIStyle(GUI.skin.label)
+                {
+                    wordWrap = false,
+                    stretchWidth = false,
+                    stretchHeight = false,
+                    richText = false
+                };
+                hintLabelStyle.normal.textColor = new Color(0.6f, 0.6f, 0.6f);
+            }
+            return hintLabelStyle;
+        }
+
+        // Kept for the indented toggle continuation lines (plain text, no markup).
         private GUIStyle GetWrappedLabelStyle()
         {
             if (wrappedLabelStyle == null)
-                wrappedLabelStyle = new GUIStyle(Utils.labelRichTextFont11Style);
+            {
+                wrappedLabelStyle = new GUIStyle(Utils.labelRichTextStyle)
+                {
+                    wordWrap = false,
+                    stretchWidth = false,
+                    stretchHeight = false,
+                    richText = true
+                };
+            }
             return wrappedLabelStyle;
+        }
+
+        private GUIStyle hintLimeStyle;
+
+        // Lime variant of the hint style for the "N clip(s) ready" status line.
+        // Color via textColor, same reason as GetHintLabelStyle: no markup.
+        private GUIStyle GetHintLimeStyle()
+        {
+            if (hintLimeStyle == null)
+            {
+                hintLimeStyle = new GUIStyle(GetHintLabelStyle());
+                hintLimeStyle.normal.textColor = new Color(0.5f, 1f, 0.5f);
+            }
+            return hintLimeStyle;
         }
 
         private GUIStyle GetWrappedToggleStyle()
@@ -1368,13 +1428,14 @@ namespace Kerbal_Glb_Exporter
         }
 
         /// <summary>
-        /// Draws pre-split lines as stacked non-wrapping labels. Each line must not
-        /// contain rich-text tags spanning lines; the style IS richText, so a line
-        /// may carry its own <color> tag.
+        /// Draws pre-split lines as stacked non-wrapping gray labels. The lines are
+        /// PLAIN TEXT: the gray comes from the style's textColor, never from
+        /// <color> markup (which runtime-copied styles do not parse under KSP
+        /// Retooled -- see GetHintLabelStyle).
         /// </summary>
         private void DrawWrappedLabel(string[] lines)
         {
-            GUIStyle style = GetWrappedLabelStyle();
+            GUIStyle style = GetHintLabelStyle();
             for (int i = 0; i < lines.Length; i++)
                 GUILayout.Label(lines[i], style);
         }

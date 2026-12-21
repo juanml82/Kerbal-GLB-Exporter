@@ -70,9 +70,27 @@ namespace Kerbal_Glb_Exporter
             public string PartName;
             public Vector3 LastPosition;
             public Quaternion LastRotation;
+
             public readonly List<float> Times = new List<float>();
             public readonly List<Vector3> Positions = new List<Vector3>();
             public readonly List<Quaternion> Rotations = new List<Quaternion>();
+
+            /// <summary>
+            /// The transform's Unity LOCAL pose at the moment tracking began, BEFORE
+            /// any motion -- the part's authored/rest state. This is the pose the
+            /// static export should show and the pose the clip's frame 0 must match.
+            ///
+            /// WHY IT IS SNAPSHOTTED: a runtime module re-orients the subtree when the
+            /// part activates (ModuleAnimationGroup's SurveyScanner moves its petals on
+            /// deploy), so by EXPORT time the live transform -- and the node matrix
+            /// derived from it -- reflects the DEPLOYED pose, not the rest pose. Using
+            /// that as the static rest put the exported petals 109+ degrees off (the
+            /// "static pose wrong at frame 0" bug). The record-time snapshot is taken
+            /// while the part is still in its authored state, so it is the correct
+            /// rest pose regardless of what the module does afterwards.
+            /// </summary>
+            public Vector3 TrackLocalPosition;
+            public Quaternion TrackLocalRotation;
         }
 
         private readonly List<TrackedTransform> tracked = new List<TrackedTransform>();
@@ -128,7 +146,9 @@ namespace Kerbal_Glb_Exporter
                             T = tr,
                             PartName = p.partName,
                             LastPosition = tr.localPosition,
-                            LastRotation = tr.localRotation
+                            LastRotation = tr.localRotation,
+                            TrackLocalPosition = tr.localPosition,
+                            TrackLocalRotation = tr.localRotation
                         });
                     }
                 }
@@ -315,6 +335,12 @@ namespace Kerbal_Glb_Exporter
                 };
                 channel.Times.AddRange(tt.Times);
 
+                // The parent's world rotation at track time: the frame the recorded
+                // local deltas live in. The collector rotates each delta by
+                // parentNow^-1 * this so the motion replays in the frame the user saw
+                // it, even when a runtime module re-orients the subtree afterwards
+                // (ModuleAnimationGroup's SurveyScanner). Identity in the normal case.
+
                 // Only record a translation track if the transform actually translated,
                 // and a rotation track if it actually rotated: two glTF channels per
                 // node when only one moved would be wasted buffer and confusing NLA.
@@ -360,6 +386,20 @@ namespace Kerbal_Glb_Exporter
                         channel.Rotation.Add(q.w);
                     }
                 }
+
+                // The record-time LOCAL rest pose: the part's authored state before any
+                // motion. The collector uses this (not the live transform, which a
+                // runtime module may have re-oriented by export time) as the static
+                // rest pose for the node and as the clip's frame-0 anchor.
+                channel.RestLocalTranslation = new[]
+                {
+                    tt.TrackLocalPosition.x, tt.TrackLocalPosition.y, tt.TrackLocalPosition.z
+                };
+                channel.RestLocalRotation = new[]
+                {
+                    tt.TrackLocalRotation.x, tt.TrackLocalRotation.y,
+                    tt.TrackLocalRotation.z, tt.TrackLocalRotation.w
+                };
 
                 // The node the channel animates is resolved later, by
                 // VisualSceneCollector.BindClipNodes, which knows the final glTF node

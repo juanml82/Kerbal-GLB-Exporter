@@ -926,23 +926,29 @@ namespace Kerbal_Glb_Exporter
 
         private static List<int> BuildNodes(Document doc, BufferWrite bw, VisualScene scene)
         {
-            var partRootIndices = new List<int>();
+            // The craft hub IS the single scene root and already carries everything:
+            // its name, its placement matrix (the pivot at the center of mass) and
+            // its children. It is written ONCE, as-is.
+            //
+            // The extra "craft-level wrapper" this method used to add on top was a
+            // DUPLICATE of the hub: AddNode already emitted the hub node (matrix and
+            // all), and the wrapper re-parented that same hub under a second node
+            // carrying CraftRootMatrix -- which the collector keeps at IDENTITY. The
+            // wrapper therefore contributed nothing but an extra level, and because
+            // the hub's own matrix ended up applied under it, the pivot landed at
+            // the WRONG place in the written file (the hub reported a pivot of
+            // (0, 9.95, -12.27) instead of the CoM at the origin -- the "the options
+            // do nothing" symptom that survived every collector-side fix). With one
+            // root there is nothing to wrap: the scene root list IS the hierarchy.
+            if (scene.Roots.Count == 1)
+                return new List<int> { AddNode(doc, bw, scene.Roots[0]) };
 
+            // Defensive fallback: several scene roots (only possible if a future
+            // feature adds one) still need a single selectable parent for Blender.
+            var partRootIndices = new List<int>();
             for (int i = 0; i < scene.Roots.Count; i++)
                 partRootIndices.Add(AddNode(doc, bw, scene.Roots[i]));
 
-            // Wrap every part under ONE craft-level parent node. The scene root list then
-            // holds exactly one node, so in Blender the whole craft is a single object
-            // hierarchy: select/move/rotate the craft parent and everything follows.
-            // (The glTF "scene" itself is not selectable in Blender's outliner, so the
-            // grouping has to be an explicit node.)
-            //
-            // The craft node ALSO carries the craft's world placement (scene.CraftRootMatrix:
-            // origin subtraction + Unity->glTF conjugation, computed once by the collector).
-            // Part roots below carry only LOCAL matrices relative to their KSP parent, so
-            // this single node is what places the whole craft at the glTF origin -- the
-            // replacement for the old scheme that baked the world transform into every
-            // part root individually.
             var craftNode = new Dictionary<string, object>
             {
                 { "name", string.IsNullOrEmpty(scene.CraftName) ? "Craft" : scene.CraftName },

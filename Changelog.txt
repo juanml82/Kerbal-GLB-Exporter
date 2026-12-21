@@ -1,15 +1,39 @@
+0.2.1
+	Recorded animation export, hardened against parts whose animation module
+	re-orients the subtree on activation (stock M700 Survey Scanner /
+	ModuleAnimationGroup, airbrakes, deployable solar panels).
+	- The recorder snapshots every watched transform's local rest pose at Record
+	  time, before any motion; that snapshot anchors the clip's frame 0 and the
+	  node's static rest pose, so the export no longer depends on the live transform
+	  state at export time.
+	- Recorded local rotation/position samples are written through as recorded
+	  (with the Unity-to-glTF handedness conversion), so hinges replay around their
+	  true axis and deploying panels translate along their own axis.
+	- Clips accumulate across recording sessions until Discard.
+	Textures Unlimited support: effective opacity, emissive and recoloring are baked
+	into the exported texture instead of the raw shader input.
+	Flight exports: the craft now arrives upright, rotated around its center of
+	mass (works under KSP Retooled / Unity 6, where the vessel actor transform is
+	identity). Skinned-mesh bakes are excluded from the pivot/floor measurement, so
+	a mis-baked panel can never drag the origin away from the craft.
+	Removed all temporary diagnostic logging.
+	Known limitations: skinned-mesh parts (drills) may export their pieces
+	scattered; secondary motion phases (solar-panel sun tracking) are not captured
+	unless triggered during the recording. See README.
 0.1.0
 	Fork of Kerbal-3D-Exporter 0.0.4, renamed Kerbal-Glb-Exporter.
-	Added GLB (glTF 2.0 binary) visual export: one node per part with the
-	full transform hierarchy preserved, UV-mapped meshes, PBR materials with
+	Added GLB (glTF 2.0 binary) visual export: one node per part under a craft
+	hub, full transform hierarchy preserved, UV-mapped meshes, PBR materials with
 	embedded PNG textures, emissive glow, and Unity lights as KHR_lights_punctual.
-	The GLB export is in meters at 1:1 scale and deliberately skips the print
-	cleanup/smoothing passes. Print formats (STL/OBJ/3MF/STEP) are unchanged.
-Changelog
+	The GLB export is in meters at 1:1 scale, Y-up. The print formats
+	(STL/OBJ/3MF/STEP) were removed from this fork; use the original
+	Kerbal-3D-Exporter mod for 3D printing.
+
+--- Upstream history (Kerbal-3D-Exporter, by linuxgurugamer) ---
 
 0.0.4
 	Added round part smoothing
-	Added abilty to calculate the scale based on a target dimension
+	Added ability to calculate the scale based on a target dimension
 	Added a Debug mode, which now hides the reporting buttons
 	Now automatically refreshes the renderers before every export
 	Reformatted window a bit for easier navigation
@@ -26,24 +50,14 @@ Changelog
 	Changed Close button on config window to Cancel if any unsaved changes
 	Added warning about config not saved
 
-0.0.1.2 
+0.0.1.2
 	Renamed dll for better CKAN compatibility
 	Moved all "new GUIStyle" out of the runtime loops to eliminate memory leaks
-	Added options to control the orientation of the output file	
-		Set in the exporter window, under **Orientation in the exported file**.
-
-		- **Upright (Z up)** — *default*. Rotate +90° about X. A vertical rocket exports vertical.
-		- **Upright, turned 90°** — same standing pose, a quarter turn about the vertical axis. Useful
-		  when a wide asymmetric craft (wings, radiators, solar arrays) fouls the bed one way but fits
-		  the other.
-		- **Lay flat along X** — craft lies along the bed. Use when it is taller than the printer's build
-		  height, which for a 30 cm rocket and a 25 cm printer is most of the time.
-		- **As in game (Y up)** — the old behaviour, raw KSP axes. Kept for anyone whose downstream
-		  workflow already compensates.
-	Fixed NullRef which occurred when the user does NOT have Papa's Best STL Viewer installed, and was preventing the config window from opening
+	Added options to control the orientation of the output file
+	Fixed NullRef which occurred when the user does NOT have Papa's Best STL Viewer installed
 
 0.0.1.1
 	Disabled the toggles about dumping the debug mesh
 
 0.0.1
-	Initial release
+	Initial release (as Kerbal 3D Exporter)

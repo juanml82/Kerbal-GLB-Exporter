@@ -32,17 +32,12 @@ namespace Kerbal_Glb_Exporter
         public float EmissiveBoost = 2f;
 
         /// <summary>
-        /// Where the glTF origin sits:
-        /// - false (default): ROOT PART position (classic behavior)
-        /// - true: CENTER OF MASS (intuitive pivot for posing/rendering)
-        /// A craft with no computable center of mass silently falls back to the root part.
-        /// </summary>
-        public bool UseCenterOfMassAsOrigin = false;
-
-        /// <summary>
-        /// If true, positions the craft so its lowest point (minimum Y) sits at Y=0.
-        /// Useful for placing the craft on a ground plane in Blender. Overrides
-        /// UseCenterOfMassAsOrigin when both are true.
+        /// If true, the craft's lowest point (minimum rendered Y) is placed at Y=0,
+        /// as if the craft were resting on the Blender floor. The PIVOT stays at the
+        /// center of mass either way (the hub always carries its world placement),
+        /// so this option only moves the geometry relative to the pivot. Works in
+        /// any scene (editor, launch pad, orbit) -- it is measured from the
+        /// assembled geometry, not from any in-game ground reference.
         /// </summary>
         public bool UseLowestPointAsOrigin = false;
 
@@ -122,6 +117,7 @@ namespace Kerbal_Glb_Exporter
         // TryGetBoneWeights / bindPose on SkinnedMeshRenderer in this Unity version.
         private static Matrix4x4[] s_boneLocal = new Matrix4x4[0];
         private static Matrix4x4[] s_bindInverse = new Matrix4x4[0];
+        private static Matrix4x4 s_rendInverse;
 
         public static VisualScene Build(
             List<Part> parts,
@@ -169,33 +165,25 @@ namespace Kerbal_Glb_Exporter
             HashSet<Part> variantParts = VariantSnapshotUtilities.BuildPartsWithVariantModules(parts);
             Dictionary<Part, bool> engineVisibility = BuildEngineVisibilityMap(engineOptions);
 
-            // Craft-relative origin: the root part's position (classic) or the craft's
-            // CENTER OF MASS, or the LOWEST POINT (minimum Y). It is applied ONCE on the
-            // synthetic craft root node so the exported craft sits around the glTF origin
-            // instead of wherever it happened to be parked in the VAB/SPH.
-            Vector3 originOffset;
-            if (options.UseLowestPointAsOrigin)
+            // ---- EXPORT ORIGIN: the center of mass is ALWAYS the pivot ----------
+            //
+            // Design decision (user, 2026-12-20): the CoM is the pivot the 3D app
+            // shows, ALWAYS, and the craft is centered on it in X/Z. The only choice
+            // left is where Y=0 lands: at the CoM itself (the craft is perfectly
+            // centered on the Blender origin) or at the craft's lowest point (it
+            // rests on the Blender floor). Both are decided in the FINAL-GEOMETRY
+            // PASS below, after the scene is assembled and measured -- the reliable
+            // source for the lowest point is the assembled geometry, not the
+            // pre-export renderer bounds.
+            //
+            // The CoM is resolved HERE (pre-shift Unity world space) and handed to
+            // that pass, which places everything in one step.
+            Vector3 comUnity = FindCenterOfMassPosition(parts);
+            if (status != null)
             {
-                originOffset = FindLowestPointPosition(parts);
-                if (status != null)
-                    status("Using lowest point as export origin: " + originOffset.ToString("F2"));
-            }
-            else if (options.UseCenterOfMassAsOrigin)
-            {
-                originOffset = FindCenterOfMassPosition(parts);
-                if (status != null)
-                {
-                    Vector3 com = FindCenterOfMassPosition(parts);
-                    Vector3 root = FindCraftRootPosition(parts);
-                    if (Vector3.Distance(com, root) < 0.001f)
-                        status("Center of mass not computable; using the root part as origin.");
-                    else
-                        status("Using center of mass as export origin: " + com.ToString("F2"));
-                }
-            }
-            else
-            {
-                originOffset = FindCraftRootPosition(parts);
+                Vector3 root = FindCraftRootPosition(parts);
+                if (Vector3.Distance(comUnity, root) < 0.001f)
+                    status("Center of mass not computable; the root part marks the pivot.");
             }
 
             // The craft root PART (the parentless one) and its Unity transform: the
@@ -382,62 +370,210 @@ namespace Kerbal_Glb_Exporter
                     craftHub.Children.Add(groupNode);
             }
 
-            // Apply the origin offset to EVERY node's world matrix BEFORE computing
-            // local matrices. This moves the craft so the chosen origin point sits at
-            // Y=0 in glTF space.
-            //
-            // WHY every node and not just the hub: the assembly pass computes
-            // local = parentWorld^-1 * nodeWorld. Shifting only the hub shifts hub
-            // and every descendant EQUALLY, so the difference cancels and each node's
-            // local matrix comes out identical -- the offset would telescope away and
-            // the craft would stay at its VAB height (the observed "the craft is still
-            // at VAB altitude no matter the origin option" symptom). A world translation
-            // must be composed into each node's absolute matrix for the shift to
-            // survive into the written locals.
-            if (originOffset.y != 0f)
-            {
-                Matrix4x4 offsetTrans = Matrix4x4.Translate(new Vector3(0f, -originOffset.y, 0f));
-                Matrix4x4 offsetGltf = UnityToGltf * offsetTrans * UnityToGltfInverse;
-                ApplyWorldOffsetDeep(scene.Roots, offsetGltf);
-            }
-
-            // The hub enters the scene as the single root
+            // The hub enters the scene as the single root.
             scene.Roots.Add(craftHub);
 
-            // NOW compute local matrices for ALL nodes from their world matrices
-            // local = parentWorldInverse * nodeWorld
-            ComputeLocalMatricesFromWorld(scene.Roots);
-
-            // CraftRootMatrix stays Identity -- origin offset is already applied to craftHub.WorldMatrix
-            scene.CraftRootMatrix = IdentityMatrix();
-
-            // ASSEMBLY DIAGNOSTIC (temporary): per-part accounting of where its nodes
-            // ended up. "missing parts in the GLB" was invisible before -- meshes were
-            // built (scene.Meshes grows) but no reachable node referenced them. This
-            // log line names every part and its node/mesh counts, so the KSP.log
-            // pinpoints the dropping step without parsing the binary.
-            if (Log != null)
+            // ---- FLIGHT ORIENTATION: upright, ALWAYS FIRST --------------------
+            //
+            // In the editor the ship is always axis-aligned and this is a no-op.
+            // In flight the vessel can carry ANY world orientation (landed on a
+            // slope, docked, tumbling), and exporting that pose verbatim delivered
+            // a craft lying on its side in the viewer. The fix rotates every node's
+            // world matrix by the INVERSE of the vessel's rotation, so the craft
+            // ends up standing as if lifted straight up from its landing pose:
+            // up = +Y, the pose the editor gives for free.
+            //
+            // ORDER MATTERS: this runs BEFORE the FINAL-GEOMETRY PASS, which
+            // measures the lowest point and centers the CoM. Measuring first and
+            // rotating after (the first version of this block) computed the floor
+            // position from the PRE-ROTATION pose -- in floor mode the legs ended
+            // up metres above Y=0 (the "the feet float above the floor" report).
+            // Rotating first makes the measurement see exactly the geometry that
+            // will be exported.
+            if (HighLogic.LoadedSceneIsFlight && FlightGlobals.ActiveVessel != null)
             {
-                int totalNodes = 0;
-                for (int i = 0; i < orderedParts.Count; i++)
+                // Orientation source: the vessel ACTOR's rotation -- NOT its position.
+                // On Retooled the actor transform is IDENTITY in position (the
+                // placement lives in the part transforms) while still carrying the
+                // vessel's world rotation. GetTransform() returning null is not fatal:
+                // the parentless part's rotation matches the vessel's on every KSP
+                // version, and that is used as the fallback.
+                Transform vesselT = null;
+                try
                 {
-                    Part part = orderedParts[i];
-                    List<VisualNode> nodes = partNodeLists[i];
-                    int nodeCount = CountNodesDeep(nodes);
-                    totalNodes += nodeCount;
-
-                    Log.Info("[KerbalGlbExporter] Assembly: part '" + part.name + "' -> CRAFT HUB, " +
-                        nodeCount + " node(s), " + CountMeshesDeep(nodes) + " mesh(es).");
+                    vesselT = FlightGlobals.ActiveVessel.GetTransform();
                 }
-                Log.Info("[KerbalGlbExporter] Assembly summary: " + orderedParts.Count +
-                    " part(s) under the craft hub (flat), " + totalNodes +
-                    " part node(s) total, " + CountNodesDeep(scene.Roots) +
-                    " nodes reachable from the scene roots.");
+                catch (Exception e)
+                {
+                    if (Log != null)
+                        Log.Warning("[KerbalGlbExporter] Flight upright: vessel GetTransform threw (" +
+                            e.Message + ") -- falling back to the root part rotation.");
+                }
+                Nullable<Quaternion> vesselRotation;
+                if (vesselT != null)
+                {
+                    vesselRotation = vesselT.rotation;
+                }
+                else if (craftRootTransform != null)
+                {
+                    vesselRotation = craftRootTransform.rotation;
+                }
+                else
+                {
+                    vesselRotation = null;
+                }
+
+                if (vesselRotation.HasValue)
+                {
+                    // ---- ROTATE AROUND THE CO, NOT AROUND THE WORLD ORIGIN ----
+                    //
+                    // The vessel actor transform is IDENTITY in position on Retooled
+                    // (the placement lives in the part transforms), so "rotate the
+                    // world back upright" has no pivot that maps to the vessel.
+                    // Rotating around the world origin moves the CoM (resolved in
+                    // Unity world space at the top of Build) to R*com; the
+                    // FINAL-GEOMETRY PASS then shifts by the PRE-ROTATION com and
+                    // the pivot lands ~2|com| away from the ship -- the "pivot off
+                    // to the side" flight export. Building T(p) * R * T(-p) with
+                    // p = com (in Unity world space) fixes the CoM exactly and
+                    // leaves the rest to the placement pass.
+                    //
+                    // Same math in glTF space with the mirrored pivot:
+                    //   Unity:   p' = R(p - com) + com
+                    //   glTF:    p' = Rg(p' - cg) + cg,  Rg = C * R * C^-1, cg = C * com
+                    // which expands to the TRS below.
+                    Vector3 comGltf = UnityToGltf.MultiplyPoint3x4(comUnity);
+                    Matrix4x4 uprightRaw = Matrix4x4.TRS(Vector3.zero, Quaternion.Inverse(vesselRotation.Value), Vector3.one);
+                    Matrix4x4 rotGltf = UnityToGltf * Matrix4x4.Translate(comUnity) * uprightRaw *
+                        Matrix4x4.Translate(-comUnity) * UnityToGltfInverse;
+                    ApplyWorldOffsetDeep(scene.Roots, rotGltf);
+                    if (Log != null)
+                        Log.Info("[KerbalGlbExporter] Flight upright: vessel rotation=" +
+                            vesselRotation.Value.eulerAngles.ToString("F1") +
+                            (vesselT == null ? " (root-part fallback; actor transform null)" : "") +
+                            " -> inverted into the export.");
+                }
             }
+
+            // The origin placement (CoM pivot, X/Z centering, Y=0 at the CoM or at
+            // the lowest point) is decided in the FINAL-GEOMETRY PASS below, once
+            // the scene is fully assembled and measured. Nothing matrix-related
+            // happens between here and that pass except the diagnostics log.
 
             // Lights that don't belong to any part (environment lights) are optional.
             if (options.ExportNearbyLights)
                 CollectOrphanLights(scene, parts, options, lightCache);
+
+            // ---- FINAL-GEOMETRY PASS: the ONE place the export origin is decided --
+            //
+            // Runs after the scene is fully assembled. The geometry is measured from
+            // its FINAL world matrices (real vertices, skinned bakes included -- the
+            // only source that cannot drift from what the GLB will contain), and
+            // everything is placed in a single step:
+            //
+            //   X/Z: centered on the CoM (the pivot sits at 0 in X/Z).
+            //   Y:   Y=0 lands at the CoM (default: the craft is perfectly centered
+            //        on the Blender origin) or at the lowest point ("on the floor":
+            //        the craft rests on the Blender ground plane).
+            //   Hub: CARRIES the CoM's final position as its world/local matrix --
+            //        the hub's origin IS the pivot the 3D app shows, so it is the
+            //        CoM in every configuration. Children are computed relative to
+            //        the hub, so they keep exactly the placed geometry.
+            //
+            // SANITY GUARD (same pass): the CoM member KSP exposes proved unreliable
+            // twice (a stale 7.9e17 value on the launch pad -- the "geometry exists
+            // but is nowhere to be seen" export -- and a frame mismatch in the
+            // editor). Measuring the final geometry catches any upstream failure
+            // regardless of its source: when the CoM and the geometry disagree by
+            // more than craft scale (500 m; KSP's physics limit is 2.4 km), the
+            // measured geometry wins and a Warning goes to the log.
+            {
+                Vector3 measured;
+                if (TryMeasureSceneLowestPoint(scene, out measured))
+                {
+                    // measured = (boundsCenterX, lowestY, boundsCenterZ), pre-shift
+                    // Unity world space.
+                    Vector3 target = comUnity;
+                    if ((measured - target).sqrMagnitude > 500f * 500f)
+                    {
+                        if (Log != null)
+                            Log.Warning("[KerbalGlbExporter] CoM sanity guard: CoM=" + target.ToString("F1") +
+                                " vs geometry lowest=" + measured.ToString("F1") +
+                                " -- implausible (KSP CoM member unreliable?), using the geometry.");
+                        target = measured;
+                    }
+
+                    // ---- ALL OF THIS IS COMPUTED IN UNITY WORLD SPACE ----------
+                    //
+                    // ONE translation, and the hub rides it: geoShift moves EVERY
+                    // node so the chosen point (the CoM, or the lowest point in
+                    // floor mode) lands at the origin. The hub's origin IS the
+                    // pivot the 3D app shows, and after the shift the pivot point
+                    // sits at (0,0,0) by construction -- so the hub writes the
+                    // IDENTITY matrix and its origin stays the pivot.
+                    //
+                    // The hubShift that used to live here (a separate translation
+                    // for the hub alone, to lift the pivot to the CoM's height in
+                    // floor mode) was DEAD CODE once the hub switched to writing
+                    // identity: its result was overwritten 15 lines below. Removed
+                    // rather than kept as documentation -- a shift that computes,
+                    // logs and then gets discarded is how the "pivot sits on the
+                    // root part" reports became untraceable.
+                    float zeroY = options.UseLowestPointAsOrigin ? measured.y : target.y;
+                    Vector3 geoShift = new Vector3(-target.x, -zeroY, -target.z);
+
+                    Matrix4x4 geoGltf = UnityToGltf * Matrix4x4.Translate(geoShift) * UnityToGltfInverse;
+                    ApplyWorldOffsetDeep(scene.Roots, geoGltf);
+
+                    // LOCALS: the hub's origin IS the pivot, so the hub gets the
+                    // IDENTITY matrix -- the origin offset was already composed
+                    // into every world matrix above, which parks the pivot at
+                    // (0,0,0) by construction. Writing the hub's SHIFTED world
+                    // matrix as its local (the previous behaviour) parked the hub
+                    // origin at rootPartPos - CoM: the pivot sat on the root part
+                    // even though the geometry was correctly placed -- the exact
+                    // "pivot on mk2DroneCore" symptom, with the geometry looking
+                    // right in every other respect.
+                    //
+                    // Children are computed relative to the hub's frame (identity):
+                    // local = parentWorld^-1 * nodeWorld. Deeper nodes keep the
+                    // plain relative form because the offset cancels down the
+                    // chain in parentWorld^-1 * nodeWorld.
+                    craftHub.Matrix = IdentityMatrix();
+                    for (int c = 0; c < craftHub.Children.Count; c++)
+                        ComputeLocalMatricesNode(craftHub.Children[c], IdentityMatrix());
+
+                    // Recorded animation samples live in PRE-SHIFT frames; the
+                    // rebasing (BakeBindPoseIntoSamples) undoes the GEO shift (the
+                    // hub shift does not move any recorded node's parent frame).
+                    scene.HubOffsetGltfMatrix = ToGltfMatrixArray(geoGltf);
+
+                    // CraftRootMatrix stays Identity -- the hub's local matrix
+                    // carries the placement; GlbWriter skips identity matrices.
+                    scene.CraftRootMatrix = IdentityMatrix();
+
+                    if (Log != null)
+                    {
+                        // One-line placement summary: where the pivot landed and
+                        // which mode was used. Enough to audit an export without
+                        // flooding the log (the per-part assembly accounting that
+                        // used to live here was temporary diagnostics).
+                        Log.Info("[KerbalGlbExporter] Origin: CoM=" + comUnity.ToString("F2") +
+                            "; target=" + target.ToString("F2") + "; lowestY=" + measured.y.ToString("F2") +
+                            "; floor mode=" + options.UseLowestPointAsOrigin +
+                            "; geoShift=" + geoShift.ToString("F2"));
+                    }
+                }
+                else
+                {
+                    // No measurable geometry: nothing to place on. Compute the
+                    // locals as assembled rather than leaving identity placeholders.
+                    ComputeLocalMatricesFromWorld(scene.Roots);
+                    scene.CraftRootMatrix = IdentityMatrix();
+                    if (Log != null)
+                        Log.Warning("[KerbalGlbExporter] Origin pass: no measurable geometry; exported unplaced.");
+                }
+            }
 
             // Animation clips recorded before the scene was collected. BindClipNodes
             // maps each channel to the scene node whose Unity transform it came from
@@ -585,23 +721,35 @@ namespace Kerbal_Glb_Exporter
             // This avoids all the complex RebuildSubtreeRelativeTo logic and ensures
             // correct positions/scales regardless of hierarchy structure.
             
-            // Skinned meshes are baked in WORLD space by the bones (see
-            // BakeSkinnedMeshLocal): KSP parks a part's skinned transforms at arbitrary
-            // positions/scales (the RadialDrill's bits sit at (13, -74.79, 0) with
-            // scale 0.1 and still render correctly in game because the BONES place the
-            // geometry, not the transform). So the baked vertices are already at their
-            // absolute positions, and the node must carry the IDENTITY world matrix --
-            // using the renderer transform's matrix double-transforms everything (the
-            // "drills 75 m below the craft at 0.1 scale" symptom).
+            // Skinned meshes are baked in the RENDERER TRANSFORM'S LOCAL frame (see
+            // BakeSkinnedMeshLocal), exactly like a static mesh lives in its
+            // transform's local space. The node carries the renderer's world matrix
+            // like every other node, so the FINAL-GEOMETRY PASS shifts it with
+            // everything else.
+            //
+            // The PREVIOUS scheme (bake in world space + identity node matrix) made
+            // skinned meshes invisible to the origin pass -- identity matrices do
+            // not move -- so the root part's skinned mesh (parked at the world
+            // origin by KSP) sat exactly on the pivot in every export: the "the
+            // pivot is always the root part / mk2DroneCore" symptom that survived
+            // every CoM-resolver fix.
             SkinnedMeshRenderer smr = transform.GetComponent<SkinnedMeshRenderer>();
             Mesh bakedMesh = null;
             if (smr != null)
                 bakedMesh = BakeSkinnedMeshLocal(smr);
 
-            if (smr != null)
-                node.WorldMatrix = IdentityMatrix();
-            else
-                node.WorldMatrix = ToGltfMatrixArray(UnityToGltf * transform.localToWorldMatrix * UnityToGltfInverse);
+            // Node world matrix: EVERY node carries its own Unity transform's world
+            // matrix, skinned bakes included. The skinned-node placement change
+            // tried here in build 94 (node = renderer transform for skinned nodes)
+            // moved the panel from 41 m to 48 m instead of fixing it: KSP parks a
+            // part's skinned transforms at arbitrary positions and scales and still
+            // renders correctly because the BONES place the geometry -- the
+            // renderer transform's matrix is meaningless for placement (the exact
+            // finding documented in BakeSkinnedMeshLocal). The bake is a known,
+            // accepted issue (user adjusts it by hand in Blender); the node keeps
+            // the part-root placement like everything else so it at least stays
+            // with its part instead of drifting further.
+            node.WorldMatrix = ToGltfMatrixArray(UnityToGltf * transform.localToWorldMatrix * UnityToGltfInverse);
             node.Matrix = IdentityMatrix();
 
             bool hasContent = false;
@@ -668,6 +816,11 @@ namespace Kerbal_Glb_Exporter
                                 transform.name);
                             if (mesh != null && mesh.Primitives.Count > 0)
                             {
+                                // Mark the bake so the FINAL-GEOMETRY PASS can skip
+                                // it: a mis-placed skinned bake must not drag the
+                                // pivot/floor target off the real craft (it is still
+                                // exported -- only the measurement ignores it).
+                                mesh.IsSkinnedBake = true;
                                 int meshIndex = scene.Meshes.Count;
                                 scene.Meshes.Add(mesh);
                                 node.MeshIndex = meshIndex;
@@ -820,7 +973,8 @@ namespace Kerbal_Glb_Exporter
             VisualExportOptions options,
             Dictionary<string, int> materialCache,
             Dictionary<string, int> textureCache,
-            string fallbackName)
+            string fallbackName,
+            Vector3 worldOffset = default(Vector3))
         {
             if (mesh == null)
                 return null;
@@ -911,9 +1065,9 @@ namespace Kerbal_Glb_Exporter
                 for (int t = 0; t < tris.Length; t += 3)
                 {
                     // Winding reversal for the handedness conversion (see class comment).
-                    int i0 = GetOrAddVertex(vertexMap, outputVertices, tris[t], vertices, uvs, normals, hasUVs, hasNormals);
-                    int i1 = GetOrAddVertex(vertexMap, outputVertices, tris[t + 2], vertices, uvs, normals, hasUVs, hasNormals);
-                    int i2 = GetOrAddVertex(vertexMap, outputVertices, tris[t + 1], vertices, uvs, normals, hasUVs, hasNormals);
+                    int i0 = GetOrAddVertex(vertexMap, outputVertices, tris[t], vertices, uvs, normals, hasUVs, hasNormals, worldOffset);
+                    int i1 = GetOrAddVertex(vertexMap, outputVertices, tris[t + 2], vertices, uvs, normals, hasUVs, hasNormals, worldOffset);
+                    int i2 = GetOrAddVertex(vertexMap, outputVertices, tris[t + 1], vertices, uvs, normals, hasUVs, hasNormals, worldOffset);
 
                     prim.Indices.Add((uint)i0);
                     prim.Indices.Add((uint)i1);
@@ -942,7 +1096,8 @@ namespace Kerbal_Glb_Exporter
             Vector2[] uvs,
             Vector3[] normals,
             bool hasUVs,
-            bool hasNormals)
+            bool hasNormals,
+            Vector3 worldOffset = default(Vector3))
         {
             uint existing;
             if (map.TryGetValue(sourceIndex, out existing))
@@ -950,7 +1105,7 @@ namespace Kerbal_Glb_Exporter
 
             VisualVertex v = new VisualVertex();
 
-            Vector3 pos = vertices[sourceIndex];
+            Vector3 pos = vertices[sourceIndex] + worldOffset;
             // Unity (left-handed, Z forward) -> glTF (right-handed): negate Z.
             v.X = pos.x;
             v.Y = pos.y;
@@ -1707,7 +1862,77 @@ namespace Kerbal_Glb_Exporter
                     // below play on top of it.
                     DecomposeGltfMatrix(node.Matrix, node);
 
-                    BakeBindPoseIntoSamples(channel, node, scene.Roots);
+                    // The node's rest pose, in Unity space relative to its Unity parent.
+                    // PREFERRED SOURCE: the record-time LOCAL snapshot the recorder
+                    // stored on the channel (RestLocal*), taken BEFORE any motion --
+                    // the part's authored state. A runtime module re-orients the
+                    // subtree when the part activates (ModuleAnimationGroup's
+                    // SurveyScanner moves its petals on deploy), so node.Matrix and
+                    // the live transform both reflect the DEPLOYED pose by export
+                    // time; using either as the rest put the exported petals 109+
+                    // degrees off (the "static pose wrong at frame 0" bug). The
+                    // record-time snapshot is immune to that. The recorder sets
+                    // RestLocal* for every channel it builds; the node.Matrix-derived
+                    // values below are the fallback for channels built elsewhere.
+                    Transform srcT = channel.SourceTransform;
+                    if (channel.RestLocalTranslation == null || channel.RestLocalRotation == null)
+                    {
+                        if (node.GltfTranslation != null && node.GltfRotation != null)
+                        {
+                            // glTF local -> Unity local: conjugate by H (Z-negation).
+                            channel.RestLocalTranslation = new[]
+                            {
+                                node.GltfTranslation[0], node.GltfTranslation[1], -node.GltfTranslation[2]
+                            };
+                            channel.RestLocalRotation = new[]
+                            {
+                                node.GltfRotation[0], node.GltfRotation[1],
+                                -node.GltfRotation[2], -node.GltfRotation[3]
+                            };
+                        }
+                        else if (srcT != null)
+                        {
+                            channel.RestLocalTranslation = new[]
+                            {
+                                srcT.localPosition.x, srcT.localPosition.y, srcT.localPosition.z
+                            };
+                            channel.RestLocalRotation = new[]
+                            {
+                                srcT.localRotation.x, srcT.localRotation.y,
+                                srcT.localRotation.z, srcT.localRotation.w
+                            };
+                        }
+                    }
+
+                    // Overwrite the node's emitted rest TRS with the record-time
+                    // snapshot, so the STATIC node the writer emits matches the pose
+                    // the animation's frame 0 lands on. node.Matrix (and the Gltf*
+                    // fields DecomposeGltfMatrix just filled from it) reflect the
+                    // DEPLOYED state for modules that re-orient the subtree on
+                    // activation; emitting that as the rest put the static petals 109+
+                    // degrees off while the clip started at the recorded (retracted)
+                    // pose -- a visible snap between the static pose and frame 0. The
+                    // snapshot is the authored rest pose; converting it to glTF space
+                    // (H conjugation) and writing it into Gltf* makes the static node
+                    // and the clip's first frame agree.
+                    if (channel.RestLocalTranslation != null && channel.RestLocalRotation != null && channel.RestLocalRotation.Length >= 4)
+                    {
+                        node.GltfTranslation = new[]
+                        {
+                            channel.RestLocalTranslation[0],
+                            channel.RestLocalTranslation[1],
+                            -channel.RestLocalTranslation[2]
+                        };
+                        node.GltfRotation = new[]
+                        {
+                            channel.RestLocalRotation[0],
+                            channel.RestLocalRotation[1],
+                            -channel.RestLocalRotation[2],
+                            -channel.RestLocalRotation[3]
+                        };
+                    }
+
+                    BakeBindPoseIntoSamples(channel, node, scene.Roots, scene.HubOffsetGltfMatrix);
                 }
             }
         }
@@ -1740,15 +1965,34 @@ namespace Kerbal_Glb_Exporter
         /// at the rest pose. When flattening re-parented the node, C is exactly the
         /// re-expression of the recorded motion under the new parent.
         /// </summary>
-        private static void BakeBindPoseIntoSamples(VisualAnimationChannel channel, VisualNode node, List<VisualNode> roots)
+        private static void BakeBindPoseIntoSamples(VisualAnimationChannel channel, VisualNode node, List<VisualNode> roots, float[] hubOffsetGltf)
         {
             if (channel == null || node == null)
                 return;
 
-            // The node's glTF parent world matrix, walked down from the scene roots.
-            // Identity for a root node (no parent): the craft hub, which carries
-            // Identity -- the common case for recorded part channels.
+            // The node's glTF parent world matrix, walked down from the scene roots,
+            // with the ORIGIN OFFSET (CoM/ground shift) REMOVED from the hub's
+            // contribution.
+            //
+            // WHY: the recorded samples are Unity-local poses in the frame the node's
+            // Unity parent had AT RECORD TIME. The offset shift moved every world
+            // matrix AFTER recording, so GltfParentWorld (which reads the final,
+            // SHIFTED matrices) returns a parent frame that never existed in game.
+            // Feeding it into C = P * H * Gp^-1 rebased every sample against the
+            // wrong frame and displaced animated parts by the offset vector -- the
+            // "pivot sits on the front wheel / GearSmall_BayDoor2" symptom: the
+            // offset translation leaked into the animated nodes' playback poses.
+            // Undoing T_offset here (gp_pre = T_offset^-1 * gp_shifted; T_offset is
+            // a pure glTF-space translation, so its inverse just negates the
+            // translation column) restores the recorded frame. The craft-level
+            // shift is carried by the static rest matrices, not by the samples.
+            // (For a true scene root GltfParentWorld returns identity, so undoing a
+            // pure translation there would WRONGLY displace it -- the hub is
+            // explicitly excluded.)
             Matrix4x4 gp = GltfParentWorld(node, roots);
+            if (hubOffsetGltf != null &&
+                (roots == null || !ReferenceEquals(roots[0], node)))
+                gp = InvertRigid(ToMatrix4x4(hubOffsetGltf)) * gp;
 
             // The node's Unity parent world matrix -- the frame the recorded samples
             // were taken in. Read from the live Unity transform: recording and export
@@ -1772,6 +2016,123 @@ namespace Kerbal_Glb_Exporter
                 channel.ReferenceRotation = new[] { t.localRotation.x, t.localRotation.y, t.localRotation.z, t.localRotation.w };
             }
 
+            // ---- STATIC-REST ANCHOR (the SurveyScanner fix) -----------------------
+            //
+            // The glTF player REPLACES the node's local TRS with the sampler output
+            // during playback, so the FIRST sample of every channel must equal the
+            // node's rest pose or the part snaps to a different orientation the
+            // instant the clip starts.
+            //
+            // Every previous anchor scheme read something LIVE at export time (the
+            // transform's localPosition, its world pose, the parent's world rotation)
+            // and all of them break the same way: a runtime module re-orients the
+            // subtree between recording and export (the SurveyScanner's
+            // ModuleAnimationGroup repositions its petals on activation), so the
+            // live values no longer match the poses the recording started from. The
+            // clip used to start 115+ degrees away from the static pose ("petals
+            // mispositioned from frame 0"), and world-pose recordings compounded it
+            // by composing the stale parent a second time ("petals spin on the wrong
+            // axis", panels flying metres away).
+            //
+            // The only anchor that is ALWAYS correct is the node's own STATIC rest
+            // pose: the TRS the writer emits for the node when no clip plays (the
+            // Gltf* fields DecomposeGltfMatrix just filled from node.Matrix). It is
+            // the pose the export shows at frame 0 by definition, it needs nothing
+            // from the live Unity tree, and it is unaffected by whatever the module
+            // did to the subtree. The recorded motion rides on top as a delta
+            // relative to the first recorded sample:
+            //
+            //   pose_i = rest * (sample_i * sample_0^-1)
+            //
+            // so pose_0 == rest exactly (no snap, any module, any tree) and every
+            // later sample carries the motion recorded relative to the start.
+            //
+            // Each track is handled INDEPENDENTLY: rotation-only channels (hinges,
+            // petals, airbrakes) carry no Translation list and translation-only
+            // channels (deploying panels) no Rotation list.
+            bool haveRest = channel.RestLocalTranslation != null && channel.RestLocalRotation != null;
+
+            if (haveRest)
+            {
+                Quaternion restRot = new Quaternion(
+                    channel.RestLocalRotation[0], channel.RestLocalRotation[1],
+                    channel.RestLocalRotation[2], channel.RestLocalRotation[3]);
+                Vector3 restPos = new Vector3(
+                    channel.RestLocalTranslation[0], channel.RestLocalTranslation[1], channel.RestLocalTranslation[2]);
+
+                // The first recorded sample defines the delta's identity: the motion
+                // replays relative to where the recording actually began.
+                Quaternion firstRot = Quaternion.identity;
+                Vector3 firstPos = Vector3.zero;
+                if (channel.Rotation != null && channel.Rotation.Count >= 4)
+                    firstRot = new Quaternion(channel.Rotation[0], channel.Rotation[1], channel.Rotation[2], channel.Rotation[3]);
+                if (channel.Translation != null && channel.Translation.Count >= 3)
+                    firstPos = new Vector3(channel.Translation[0], channel.Translation[1], channel.Translation[2]);
+
+                // unit quaternion -> inverse is the conjugation, by hand (the
+                // codebase avoids Unity native math where an ECall could throw).
+                float ifx = -firstRot.x, ify = -firstRot.y, ifz = -firstRot.z, ifw = firstRot.w;
+
+                if (channel.Translation != null)
+                {
+                    // The recorded translation samples are the node's LOCAL positions:
+                    // the panel deploys by moving along its own local axis, and that
+                    // local motion -- after the writer's plain H handedness conjugation
+                    // -- IS the correct trajectory in the parent frame. It must NOT be
+                    // pushed through c or Rot(c): under a non-uniformly scaled ancestor
+                    // (the solar panels: scale 0.45/0.24/1.01) c mixes the Unity parent
+                    // frame with the reconstructed glTF frame and does not cancel, so
+                    // Rot(c) scattered a single-axis deployment across all three axes
+                    // (the panel flying off the craft) and the full c displaced the
+                    // anchor by metres. The anchor only needs to pin frame 0 to the
+                    // static rest position and carry the recorded local delta from
+                    // there -- no frame rebasing:
+                    //
+                    //   sample_i = restPos + (p_i - p_0)
+                    //
+                    // pose_0 == restPos exactly; the writer's H conjugation handles the
+                    // handedness. (restRot is NOT applied either: the delta is already
+                    // expressed in the local frame the position lives in.)
+                    for (int i = 0; i + 2 < channel.Translation.Count; i += 3)
+                    {
+                        Vector3 pr = new Vector3(channel.Translation[i], channel.Translation[i + 1], channel.Translation[i + 2]);
+                        Vector3 baked = restPos + (pr - firstPos);
+                        channel.Translation[i] = baked.x;
+                        channel.Translation[i + 1] = baked.y;
+                        channel.Translation[i + 2] = baked.z;
+                    }
+                }
+
+                if (channel.Rotation != null)
+                {
+                    // The recorded samples ARE the node's complete local rotations over
+                    // time: s_0 is the local rotation at record start, s_i at time i.
+                    // The glTF player REPLACES the node's local TRS with the sampler
+                    // output, so when the recorded local frame matches the exported
+                    // node's frame (the normal case -- the samples were recorded from
+                    // this very transform), the correct sample is s_i DIRECTLY (after
+                    // the writer's handedness conversion). Composing the rest rotation
+                    // on top -- restRot * (s_i * s_0^-1), as an earlier version did --
+                    // re-applies the rest rotation and rotates the hinge axis by it:
+                    // a petal whose rest is 109 deg off identity spun around an axis
+                    // rotated by 109 deg (the "rotation components crossed / wrong
+                    // axis" symptom). The samples are used as recorded; frame 0 lands
+                    // on the recorded start pose s_0, which the record-time snapshot
+                    // guarantees equals the node's rest pose.
+                    //
+                    // (No per-sample work needed here: the samples pass through to the
+                    // writer verbatim. The block is kept as documentation of WHY no
+                    // recomposition happens.)
+                }
+                return;
+            }
+
+            // No rest pose could be established at all (no decomposed matrix AND no
+            // live transform): the samples ride through the plain C rebasing
+            // unanchored -- the best available approximation, and what the exporter
+            // did before the anchor existed. BindClipsToFinalMatrices always sets a
+            // rest pose for bound nodes, so this is a defensive tail, not a normal
+            // path.
             if (channel.Translation != null)
             {
                 for (int i = 0; i + 2 < channel.Translation.Count; i += 3)
@@ -1981,6 +2342,8 @@ namespace Kerbal_Glb_Exporter
                     baked.vertices = verts;
                     if (norms != null && norms.Length == verts.Length)
                         baked.normals = norms;
+                    // Local-space bake: the node keeps the renderer's world matrix,
+                    // which places it -- no extra offset needed.
                     return baked;
                 }
 
@@ -2032,6 +2395,7 @@ namespace Kerbal_Glb_Exporter
                     s_boneLocal = new Matrix4x4[boneCount];
                 if (s_bindInverse.Length < boneCount)
                     s_bindInverse = new Matrix4x4[boneCount];
+                s_rendInverse = smr.transform.worldToLocalMatrix;
 
                 // PLAIN BONE WORLD MATRIX (the 037 formula): right size and
                 // orientation for every drill body part, but the pieces arrive
@@ -2068,8 +2432,22 @@ namespace Kerbal_Glb_Exporter
                         if (bone < 0 || bone >= boneCount || w <= 0f)
                             continue;
 
-                        // contribution = (boneWorld * bindPose^-1) * srcVert, in WORLD space
-                        Matrix4x4 m = s_boneLocal[bone] * s_bindInverse[bone];
+                        // contribution = (rendererWorld^-1 * boneWorld * bindPose^-1) *
+                        // srcVert, in the RENDERER TRANSFORM'S LOCAL frame.
+                        //
+                        // WHY LOCAL and not world (the previous formula): the node
+                        // carrying this mesh gets the renderer transform's WORLD matrix
+                        // like every regular node, and the origin pass moves geometry by
+                        // shifting NODE MATRICES. World-baked vertices with an identity
+                        // node matrix are invisible to that pass: they stay pinned at
+                        // their absolute position while the rest of the craft moves --
+                        // the root part's skinned mesh (the drone core, parked at the
+                        // world origin) sat exactly on the pivot in every export, which
+                        // read as "the pivot is always the root part" no matter what the
+                        // CoM resolver returned. Baking in the renderer's local frame
+                        // puts the placement back on the node matrix, where it can be
+                        // shifted, rotated and parented like any static mesh.
+                        Matrix4x4 m = s_rendInverse * s_boneLocal[bone] * s_bindInverse[bone];
                         p += m.MultiplyPoint3x4(srcVerts[v]) * w;
                         if (srcNormals != null)
                             n += m.MultiplyVector(srcNormals[v]) * w;
@@ -2096,56 +2474,6 @@ namespace Kerbal_Glb_Exporter
                 if (norms != null && norms.Length == verts.Length)
                     baked.normals = norms;
                 baked.RecalculateBounds();
-
-                // DIAGNOSTIC (temporary, for the scattered drill bits): report Unity's
-                // own BakeMesh bounds next to ours, plus the renderer transform and
-                // bone positions. BakeMesh is ground truth for the posed geometry's
-                // size/shape; comparing the two bounds per renderer shows exactly
-                // which space each output lives in, and the bone positions show
-                // where the skeleton actually is -- enough to fix any remaining
-                // per-part discrepancy without guessing.
-                string boneLine = "";
-                if (Log != null)
-                {
-                    var sb = new StringBuilder();
-                    int shown = Mathf.Min(boneCount, 4);
-                    for (int b = 0; b < shown; b++)
-                    {
-                        Transform bt = smr.bones[b];
-                        if (bt == null) { sb.Append(" b" + b + "=NULL"); continue; }
-                        Vector3 bp = bt.position;
-                        sb.Append(" b" + b + "=(" + bp.x.ToString("F2") + "," + bp.y.ToString("F2") + "," + bp.z.ToString("F2") + ")");
-                    }
-                    if (boneCount > shown) sb.Append(" +" + (boneCount - shown) + " more");
-                    boneLine = sb.ToString();
-                }
-
-                Mesh probe = new Mesh();
-                string bakeMeshBounds = "n/a";
-                try
-                {
-                    smr.BakeMesh(probe);
-                    probe.RecalculateBounds();
-                    bakeMeshBounds = probe.bounds.min.ToString("F2") + " .. " + probe.bounds.max.ToString("F2");
-                }
-                catch { }
-                finally
-                {
-                    if (probe != null) UnityEngine.Object.Destroy(probe);
-                }
-
-                if (Log != null)
-                {
-                    Vector3 tp = smr.transform.position;
-                    Vector3 ts = smr.transform.lossyScale;
-                    Log.Info("[KerbalGlbExporter] Skinned bake: '" + smr.transform.name +
-                        "' " + vertexCount + " verts, " + boneCount + " bone(s)." +
-                        " OURS " + baked.bounds.min.ToString("F2") + " .. " + baked.bounds.max.ToString("F2") +
-                        " | BAKE MESH " + bakeMeshBounds +
-                        " | tForm=(" + tp.x.ToString("F2") + "," + tp.y.ToString("F2") + "," + tp.z.ToString("F2") +
-                        ") scale=(" + ts.x.ToString("F3") + "," + ts.y.ToString("F3") + "," + ts.z.ToString("F3") + ")" +
-                        " | bones" + boneLine);
-                }
 
                 return baked;
             }
@@ -2261,11 +2589,30 @@ namespace Kerbal_Glb_Exporter
         /// Computes local matrices for all nodes in the hierarchy from their world matrices.
         /// local = parentWorldInverse * nodeWorld
         /// This is called after the full hierarchy is assembled.
+        ///
+        /// THE ROOT (craft hub) GETS THE IDENTITY MATRIX, NOT its world placement:
+        /// the hub's origin IS the export pivot the 3D app shows (Blender rotates the
+        /// selected object around its origin), and the origin offset has already been
+        /// composed into every world matrix, so the pivot point sits at world (0,0,0)
+        /// by construction. Writing the hub's (shifted) world matrix as its local --
+        /// the previous behaviour -- parked the hub's origin at rootPartPos -
+        /// originPoint: the root part's position relative to the CoM/ground point,
+        /// i.e. the "pivot sits on the front wheel (the root part)" symptom.
+        /// Its children then carry their FULL shifted world matrix as their local
+        /// (parent frame = identity); deeper nodes keep the plain relative form,
+        /// because the offset cancels in parentWorld^-1 * nodeWorld down the chain.
         /// </summary>
         private static void ComputeLocalMatricesFromWorld(List<VisualNode> roots)
         {
             for (int i = 0; i < roots.Count; i++)
-                ComputeLocalMatricesNode(roots[i], IdentityMatrix());
+            {
+                VisualNode root = roots[i];
+                if (root == null)
+                    continue;
+                root.Matrix = IdentityMatrix();
+                for (int c = 0; c < root.Children.Count; c++)
+                    ComputeLocalMatricesNode(root.Children[c], IdentityMatrix());
+            }
         }
 
         private static void ComputeLocalMatricesNode(VisualNode node, float[] parentWorldMatrix)
@@ -2289,48 +2636,6 @@ namespace Kerbal_Glb_Exporter
 
             for (int i = 0; i < node.Children.Count; i++)
                 ComputeLocalMatricesNode(node.Children[i], thisWorldMatrix);
-        }
-
-        /// <summary>Total node count of a node list, counting every level (assembly diagnostic).</summary>
-        private static int CountNodesDeep(List<VisualNode> nodes)
-        {
-            if (nodes == null)
-                return 0;
-            int n = 0;
-            for (int i = 0; i < nodes.Count; i++)
-                n += CountNodeDeep(nodes[i]);
-            return n;
-        }
-
-        private static int CountNodeDeep(VisualNode node)
-        {
-            if (node == null)
-                return 0;
-            int n = 1;
-            for (int i = 0; i < node.Children.Count; i++)
-                n += CountNodeDeep(node.Children[i]);
-            return n;
-        }
-
-        /// <summary>Total mesh-bearing node count of a node list (assembly diagnostic).</summary>
-        private static int CountMeshesDeep(List<VisualNode> nodes)
-        {
-            if (nodes == null)
-                return 0;
-            int n = 0;
-            for (int i = 0; i < nodes.Count; i++)
-                n += CountMeshesDeepNode(nodes[i]);
-            return n;
-        }
-
-        private static int CountMeshesDeepNode(VisualNode node)
-        {
-            if (node == null)
-                return 0;
-            int n = node.MeshIndex >= 0 ? 1 : 0;
-            for (int i = 0; i < node.Children.Count; i++)
-                n += CountMeshesDeepNode(node.Children[i]);
-            return n;
         }
 
         /// <summary>
@@ -2441,6 +2746,10 @@ namespace Kerbal_Glb_Exporter
                     d.Translation = new List<float>(s.Translation);
                 if (s.Rotation != null)
                     d.Rotation = new List<float>(s.Rotation);
+                if (s.RestLocalTranslation != null)
+                    d.RestLocalTranslation = (float[])s.RestLocalTranslation.Clone();
+                if (s.RestLocalRotation != null)
+                    d.RestLocalRotation = (float[])s.RestLocalRotation.Clone();
 
                 dst.Channels.Add(d);
             }
@@ -2477,14 +2786,100 @@ namespace Kerbal_Glb_Exporter
         }
 
         /// <summary>
-        /// The world position of the craft's lowest point (minimum Y across all renderers).
-        /// Falls back to root part position if no renderers found.
+        /// Measures the ASSEMBLED scene's extreme point in Unity world space: the
+        /// lowest rendered Y, reported together with the scene's XZ center, so the
+        /// ground option can verify Y=0 and the CoM option can verify the XZ
+        /// centering against the FINAL node matrices (not the inputs that produced
+        /// them). Skinned-mesh nodes carry identity world matrices with world-baked
+        /// vertices, so their bounds come from the baked mesh itself.
+        /// Returns false when the scene holds no measurable geometry.
+        /// </summary>
+        private static bool TryMeasureSceneLowestPoint(VisualScene scene, out Vector3 result)
+        {
+            result = Vector3.zero;
+            if (scene == null)
+                return false;
+
+            bool found = false;
+            float minY = float.MaxValue;
+            Vector3 bmin = new Vector3(float.MaxValue, float.MaxValue, float.MaxValue);
+            Vector3 bmax = new Vector3(float.MinValue, float.MinValue, float.MinValue);
+
+            for (int i = 0; i < scene.Roots.Count; i++)
+                MeasureNodeDeep(scene.Roots[i], scene.Meshes, ref minY, ref bmin, ref bmax, ref found);
+
+            if (!found)
+                return false;
+
+            Vector3 center = (bmin + bmax) * 0.5f;
+            result = new Vector3(center.x, minY, center.z);
+            return true;
+        }
+
+        private static void MeasureNodeDeep(VisualNode node, List<VisualMesh> meshes, ref float minY, ref Vector3 bmin, ref Vector3 bmax, ref bool found)
+        {
+            if (node == null)
+                return;
+
+            // Geometry of this node, in Unity world space. Static meshes live in
+            // their node's local frame (world = H * nodeWorld * H); skinned bakes
+            // are world-baked with an identity node world matrix, so the same
+            // formula gives world directly for them too.
+            if (node.MeshIndex >= 0 && meshes != null && node.MeshIndex < meshes.Count)
+            {
+                VisualMesh mesh = meshes[node.MeshIndex];
+                // Skinned bakes are EXCLUDED from the measurement (see
+                // VisualMesh.IsSkinnedBake): their bake space is a known weak spot
+                // and a floated panel must not move the pivot or the floor Y. They
+                // are still exported; only this measurement skips them.
+                if (mesh != null && !mesh.IsSkinnedBake)
+                {
+                    Matrix4x4 world = node.WorldMatrix != null && node.WorldMatrix.Length == 16
+                        ? UnityToGltfInverse * ToMatrix4x4(node.WorldMatrix) * UnityToGltf
+                        : Matrix4x4.identity;
+
+                    for (int p = 0; p < mesh.Primitives.Count; p++)
+                    {
+                        VisualPrimitive prim = mesh.Primitives[p];
+                        if (prim == null || prim.Vertices == null || prim.Vertices.Count == 0)
+                            continue;
+
+                        for (int v = 0; v < prim.Vertices.Count; v++)
+                        {
+                            VisualVertex vtx = prim.Vertices[v];
+                            // Vertex storage is glTF-space (Z negated): back to Unity.
+                            Vector3 pos = world.MultiplyPoint3x4(new Vector3(vtx.X, vtx.Y, -vtx.Z));
+                            if (pos.y < minY) minY = pos.y;
+                            bmin = Vector3.Min(bmin, pos);
+                            bmax = Vector3.Max(bmax, pos);
+                            found = true;
+                        }
+                    }
+                }
+            }
+
+            for (int c = 0; c < node.Children.Count; c++)
+                MeasureNodeDeep(node.Children[c], meshes, ref minY, ref bmin, ref bmax, ref found);
+        }
+
+        /// <summary>
+        /// A world position for the "place on ground" export origin: Y is the craft's
+        /// lowest point (minimum Y across all renderer bounds), X/Z the CENTER of the
+        /// craft's overall world bounds. Centering on the full footprint (instead of
+        /// the average of the renderers that happen to touch the ground) keeps the
+        /// pivot over the middle of the craft: an earlier version averaged the lowest
+        /// renderers only, and on a craft parked with just two wheels touching (the
+        /// others 0.18 m higher) the pivot landed on those two wheels -- the "pivot
+        /// sits on the front wheel" symptom. Falls back to the root part position
+        /// when no renderers are found.
         /// </summary>
         private static Vector3 FindLowestPointPosition(List<Part> parts)
         {
-            float minY = float.MaxValue;
             bool found = false;
-            
+            float minY = float.MaxValue;
+            Vector3 bmin = new Vector3(float.MaxValue, float.MaxValue, float.MaxValue);
+            Vector3 bmax = new Vector3(float.MinValue, float.MinValue, float.MinValue);
+
             for (int i = 0; i < parts.Count; i++)
             {
                 Part p = parts[i];
@@ -2499,20 +2894,18 @@ namespace Kerbal_Glb_Exporter
                         continue;
                     
                     Bounds bounds = ren.bounds;
-                    float bottomY = bounds.min.y;
-                    if (bottomY < minY)
-                    {
-                        minY = bottomY;
-                        found = true;
-                    }
+                    if (bounds.min.y < minY)
+                        minY = bounds.min.y;
+                    bmin = Vector3.Min(bmin, bounds.min);
+                    bmax = Vector3.Max(bmax, bounds.max);
+                    found = true;
                 }
             }
             
             if (found)
             {
-                // Return position at lowest Y, keeping X/Z at root part position
-                Vector3 rootPos = FindCraftRootPosition(parts);
-                return new Vector3(rootPos.x, minY, rootPos.z);
+                Vector3 center = (bmin + bmax) * 0.5f;
+                return new Vector3(center.x, minY, center.z);
             }
             
             return FindCraftRootPosition(parts);

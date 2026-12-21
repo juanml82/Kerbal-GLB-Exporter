@@ -71,6 +71,16 @@ namespace Kerbal_Glb_Exporter
         /// glTF (the texture binding needs TEXCOORD_0), and strict validators reject it.
         /// </summary>
         public bool HasUVs;
+
+        /// <summary>
+        /// True when the geometry was baked from a SkinnedMeshRenderer. Skinned bakes
+        /// are EXCLUDED from the FINAL-GEOMETRY PASS measurement (pivot/floor target):
+        /// their bake space is a known weak spot (the mis-placed 41 m antenna panel),
+        /// and a single floated bake must not drag the CoM pivot or the "on the
+        /// floor" Y off the real craft. They are still EXPORTED -- only the
+        /// measurement ignores them.
+        /// </summary>
+        public bool IsSkinnedBake;
     }
 
     /// <summary>
@@ -140,6 +150,18 @@ namespace Kerbal_Glb_Exporter
         public Transform SourceTransform;
 
         /// <summary>
+        /// True for nodes whose geometry is BAKED into world space (skinned meshes:
+        /// the vertices already carry absolute positions and the node matrix is
+        /// identity). Such a node CANNOT be moved by the origin pass, which shifts
+        /// node MATRICES -- the shift has to be written onto the node as a
+        /// translation instead, or the mesh stays pinned to the scene origin while
+        /// the rest of the craft moves (the "the pivot is always the root part" bug:
+        /// the root part's skinned mesh sat at the origin, exactly where the pivot
+        /// is, so it looked like the pivot WAS that part regardless of the CoM).
+        /// </summary>
+        public bool WorldBaked;
+
+        /// <summary>
         /// World-space matrix (column-major glTF space) captured at collection time.
         /// Used to compute correct local matrices after hierarchy assembly.
         /// </summary>
@@ -206,6 +228,27 @@ namespace Kerbal_Glb_Exporter
         /// </summary>
         public float[] ReferenceTranslation;
         public float[] ReferenceRotation; // x, y, z, w (Unity-world, bind time)
+
+        /// <summary>
+        /// The node's STATIC local pose in the frame its recorded samples are kept in
+        /// (Unity-handed, relative to the node's glTF parent): translation xyz, then
+        /// rotation xyzw. Set by BindClipsToFinalMatrices from the node's final local
+        /// matrix, right before the samples are rebased.
+        ///
+        /// WHY IT EXISTS: the glTF player REPLACES a node's local TRS with the sampler
+        /// output during playback, so the FIRST sample of every channel must equal the
+        /// node's rest pose or the part SNAPS to a different orientation the moment the
+        /// clip starts. Reconstructing that first sample by re-expressing the recorded
+        /// motion through the parent frame (BakeBindPoseIntoSamples) is only exact when
+        /// the recorded frame and the final glTF parent frame line up; when they do not
+        /// (a parent carrying a "matrix" node, a re-parented node) the clip used to
+        /// start 180 degrees away from the static pose -- the "airbrakes flip on the X
+        /// axis from frame 0" bug. Storing the rest pose here lets the rebasing ANCHOR
+        /// the first sample to it and carry the recorded motion as a delta, which is
+        /// correct by construction whatever the parent frame turns out to be.
+        /// </summary>
+        public float[] RestLocalTranslation;
+        public float[] RestLocalRotation; // x, y, z, w
     }
 
     /// <summary>A texture image embedded in the GLB.</summary>
@@ -330,6 +373,15 @@ namespace Kerbal_Glb_Exporter
         /// node, so the craft node is the single place the world placement lives.
         /// </summary>
         public float[] CraftRootMatrix;
+
+        /// <summary>
+        /// The glTF-space translation applied to every node's world matrix for the
+        /// export origin options (CoM / ground), as a 16-element column-major matrix,
+        /// or null when no origin option shifted the craft. The animation binding
+        /// needs it to UNDO the shift when rebasing recorded samples: the samples
+        /// live in the pre-offset frames, the scene nodes carry the post-offset ones.
+        /// </summary>
+        public float[] HubOffsetGltfMatrix;
 
         public readonly List<VisualNode> Roots = new List<VisualNode>();
         public readonly List<VisualMesh> Meshes = new List<VisualMesh>();
