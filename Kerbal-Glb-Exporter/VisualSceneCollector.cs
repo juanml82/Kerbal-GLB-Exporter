@@ -1728,6 +1728,17 @@ namespace Kerbal_Glb_Exporter
             return true;
         }
 
+        // KSP ships its lights with Unity's LEGACY intensity semantics (pre-Unity
+        // 5 "Intensity" checkbox off): in that mode the shader multiplies the light
+        // by distance-squared falloff, which Unity's own UI compensates with a
+        // 4*pi*d^2 factor at the light's Range. Copying the raw intensity into
+        // glTF (physically-based candela with linear falloff) made every KSP light
+        // render black in Blender: a spotlight with intensity 1 is invisible at
+        // any real distance. Scale by the same 4*pi*d^2 so the light is as bright
+        // AT ITS RANGE as it appeared in game; closer surfaces (where the legacy
+        // falloff blows up) are brighter than game, which reads as a usable beam.
+        private const float KSP_LEGACY_LIGHT_GAIN = 4f * Mathf.PI;
+
         private static int AddLight(VisualScene scene, Dictionary<int, int> cache, Light light)
         {
             int instanceId = light.GetInstanceID();
@@ -1745,30 +1756,32 @@ namespace Kerbal_Glb_Exporter
             {
                 case LightType.Directional:
                     vl.Type = VisualLightType.Directional;
-                    // Directional lights are measured in lux; KSP sun-like lights are
-                    // typically in the 0.5..2 range in Unity units, which maps directly.
+                    // Directional lights have no falloff, so the legacy-intensity
+                    // compensation does not apply; lux maps directly.
                     vl.Intensity = light.intensity;
                     break;
 
                 case LightType.Spot:
                     vl.Type = VisualLightType.Spot;
-                    // Unity spot angles are HALF-angles in degrees; glTF wants FULL
-                    // angles in radians.
-                    vl.SpotInnerAngle = light.innerSpotAngle * 2f * Mathf.Deg2Rad;
-                    vl.SpotOuterAngle = light.spotAngle * 2f * Mathf.Deg2Rad;
+                    // glTF wants HALF-angles in radians; Unity's spotAngle/innerSpotAngle
+                    // are already half-angles in degrees (the earlier *2 doubled them,
+                    // which made every exported cone 90 degrees -- a floodlight).
+                    vl.SpotOuterAngle = light.spotAngle * Mathf.Deg2Rad;
+                    vl.SpotInnerAngle = light.innerSpotAngle * Mathf.Deg2Rad;
                     if (vl.SpotInnerAngle > vl.SpotOuterAngle)
                         vl.SpotInnerAngle = vl.SpotOuterAngle;
                     vl.Range = light.range;
-                    // Point/spot intensity in glTF is candela; Unity's is arbitrary. A
-                    // straight copy is the pragmatic mapping for reference lighting.
-                    vl.Intensity = light.intensity;
+                    // Legacy-intensity compensation (see KSP_LEGACY_LIGHT_GAIN).
+                    float spotDist = light.range > 0f ? light.range : 10f;
+                    vl.Intensity = light.intensity * KSP_LEGACY_LIGHT_GAIN * spotDist * spotDist;
                     break;
 
                 case LightType.Point:
                 default:
                     vl.Type = VisualLightType.Point;
                     vl.Range = light.range;
-                    vl.Intensity = light.intensity;
+                    float ptDist = light.range > 0f ? light.range : 10f;
+                    vl.Intensity = light.intensity * KSP_LEGACY_LIGHT_GAIN * ptDist * ptDist;
                     break;
             }
 

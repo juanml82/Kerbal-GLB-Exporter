@@ -1,4 +1,8 @@
 0.2.2
+	Fix: exported lights were invisible in Blender; point/spot intensity now
+	compensates KSP's legacy Unity falloff (4*pi*d^2 at the light's range)
+	and spot cone angles are no longer doubled. glTF lights only render in
+	Rendered shading (Material Preview / Rendered / F12), never in Solid.
 	Fix: stock materials with a zero-alpha _Color (the M1-3 Pod and others)
 	exported fully transparent; opacity now comes from _Opacity, never from
 	the color's alpha channel.

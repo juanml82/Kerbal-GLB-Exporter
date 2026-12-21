@@ -28,8 +28,11 @@ mod alongside this one -- both can be installed at the same time (different Game
 - **Emissive glow** from KSP's glow/emissive material properties, lifted above the glTF core
   clamp with `KHR_materials_emissive_strength` so lit parts actually look lit, with an
   adjustable boost factor.
-- **Lights** from the craft as `KHR_lights_punctual` (point/spot/directional), plus an
-  optional toggle for nearby VAB/SPH environment lights.
+- **Lights** from the craft as `KHR_lights_punctual` (point/spot/directional), intensity
+  converted from KSP's legacy Unity light units to glTF candela, plus an optional toggle
+  for nearby VAB/SPH environment lights. Note: glTF lights only render in **Rendered**
+  shading (Blender's Material Preview/Rendered viewport modes, or F12) -- Solid shading
+  never shows them.
 - **Glass materials are tagged**: cockpit windows and other transparent-queue materials
   (KSP/Alpha/Cutoff cutouts, TU transparent variants) are detected by their Unity render
   queue and their GLB material names get a ` [glass]` suffix -- one click in Blender's
