@@ -603,6 +603,15 @@ namespace Kerbal_Glb_Exporter
                 if (mat == null)
                     mat = new VisualMaterial();
 
+                // Glass (opt-in): the collector flagged the material as glass because
+                // its Unity render queue sits above the opaque Geometry queue (cockpit
+                // windows, KSP/Alpha/Cutoff cutouts). A moderate alpha reads as glass
+                // in Blender's default look and stays fully editable there; the
+                // texture's real alpha is preserved (the collector skipped the
+                // force-opaque extraction) and reinforces BLEND via the texture.
+                if (mat.IsGlass && mat.A >= 1f)
+                    mat.A = 0.35f;
+
                 var pbr = new Dictionary<string, object>
                 {
                     { "baseColorFactor", new List<object> { mat.R, mat.G, mat.B, mat.A } },

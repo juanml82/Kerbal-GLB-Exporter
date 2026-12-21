@@ -42,6 +42,19 @@ namespace Kerbal_Glb_Exporter
         public bool UseLowestPointAsOrigin = false;
 
         /// <summary>
+        /// When true, materials whose Unity render queue marks them as transparent
+        /// (Queue >= 2000: Geometry/Window glass, KSP/Alpha/Cutoff window cutouts,
+        /// Textures Unlimited transparent variants, ...) export with alphaMode BLEND
+        /// instead of being forced opaque. In game these surfaces blend or cut out;
+        /// the default behavior flattens them to solid so DDS mask alpha never makes
+        /// an opaque-looking part ghostly. With this on, cockpit/window glass exports
+        /// as actual glass the user can retint or make reflective in Blender. NOTE:
+        /// cockpit INTERIORS are not part of the flight scene and are never exported
+        /// either way -- transparent windows show through to the hull's inner shell.
+        /// </summary>
+        public bool ExportTransparentMaterials = false;
+
+        /// <summary>
         /// When true, the export pipeline runs a recording session BEFORE collecting the
         /// scene: the user triggers part actions in game (deploy panels, extend booms,
         /// open bays) and moving transforms are sampled every frame. The samples become
@@ -1441,7 +1454,32 @@ namespace Kerbal_Glb_Exporter
             // would erase the part's transparency. Opaque TU shaders ignore the
             // diffuse alpha (o.Alpha = _Opacity only) and TU_STOCK_SPEC reads
             // SMOOTHNESS from it, so there it stays a shader mask and is forced out.
-            bool opaqueMaterial = vm.A >= 0.999f && !isTuTransparent;
+            // Queue-based glass detection (only when the user opted in). Unity's
+            // render queue tells glass from hull reliably: the Geometry queue is
+            // exactly 2000 (opaque hull), while glass sits STRICTLY above it --
+            // Window (2042), Transparent (3000), and the stock cockpit windows on
+            // KSP/Alpha/Cutoff (TU's reimplementation of it renders in a
+            // transparent queue). Testing renderQueue > 2000 catches all of them
+            // without touching ordinary hull; the upper bound excludes the Effects
+            // queue (4000+: particles, flares) which is not surface glass.
+            bool glassQueue = false;
+            if (options.ExportTransparentMaterials && !isTuTransparent)
+            {
+                try
+                {
+                    int renderQueue = mat.renderQueue;
+                    if (renderQueue > 2000 && renderQueue < 4000)
+                        glassQueue = true; // exclude the Effects queue (4000+)
+                }
+                catch (Exception)
+                {
+                    glassQueue = false;
+                }
+            }
+
+            bool opaqueMaterial = vm.A >= 0.999f && !isTuTransparent && !glassQueue;
+            if (glassQueue)
+                vm.IsGlass = true;
             GlbTextureWriter.ExtractedTexture? extracted =
                 GlbTextureWriter.TryExtract(mat, "tex|" + instanceId.ToString(), opaqueMaterial);
 

@@ -30,6 +30,12 @@ mod alongside this one -- both can be installed at the same time (different Game
   adjustable boost factor.
 - **Lights** from the craft as `KHR_lights_punctual` (point/spot/directional), plus an
   optional toggle for nearby VAB/SPH environment lights.
+- **Optional glass export**: the "Export glass as transparent" toggle exports cockpit
+  windows and other transparent-queue materials (KSP/Alpha/Cutoff cutouts, TU transparent
+  variants) with `alphaMode: BLEND` so they arrive as actual glass you can retint or make
+  reflective in Blender. Off by default, because KSP part textures often carry shader-mask
+  alpha that would turn opaque surfaces ghostly if taken literally. Note that cockpit
+  INTERIORS are never exported (see Known limitations).
 - **Recorded animations**: press Record in game, trigger the part actions (deploy panels,
   extend booms, open bays), and the movement is baked into the .glb as standard glTF
   animation clips -- one clip per moving part, named after it. See
@@ -76,6 +82,15 @@ motion phase driven separately from the deploy action -- the stock large solar p
 about their own axis to track the sun. If you only trigger the deploy during the recording,
 the clip contains the extension but not the sun-tracking rotation; add that second rotation
 by hand in Blender, or trigger both phases during one recording session.
+
+### Cockpit interiors
+
+Cockpit interiors (instrument panels, seats, kerbals) are NOT exported: they live in KSP's
+separate "internal" scene, which only exists while you are physically inside the cockpit --
+the flight scene the exporter reads contains only the exterior model. The "Export glass as
+transparent" option makes the windows see-through, but looking through them shows the hull's
+inner shell, not a furnished cabin. For kerbal figures, importing models from Sketchfab or
+similar is the usual workflow.
 
 ### Other
 

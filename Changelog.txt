@@ -1,3 +1,12 @@
+0.2.2
+	Fix: stock materials with a zero-alpha _Color (the M1-3 Pod and others)
+	exported fully transparent; opacity now comes from _Opacity, never from
+	the color's alpha channel.
+	New option "Export glass as transparent": cockpit windows and other
+	transparent-queue materials export as alphaMode BLEND instead of being
+	forced opaque. Cockpit interiors are still not exported (they are not
+	part of the flight scene) -- see README.
+
 0.2.1
 	Recorded animation export, hardened against parts whose animation module
 	re-orients the subtree on activation (stock M700 Survey Scanner /

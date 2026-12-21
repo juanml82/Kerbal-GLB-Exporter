@@ -56,6 +56,7 @@ namespace Kerbal_Glb_Exporter
 
         private bool glbExportLights = true;
         private bool glbExportNearbyLights;
+        private bool glbExportTransparentMaterials;
         private float glbEmissiveBoost = 2f;
         // Where Y=0 lands in the exported file. The pivot is ALWAYS the craft's
         // center of mass (user decision 2026-12-20); this only chooses the vertical
@@ -260,6 +261,20 @@ namespace Kerbal_Glb_Exporter
                         {
                             "Include nearby environment lights",
                             "(VAB/SPH)"
+                        });
+
+                        GUILayout.Space(4);
+                        glbExportTransparentMaterials = DrawWrappedToggle(glbExportTransparentMaterials, new[]
+                        {
+                            "Export glass as transparent",
+                            "(cockpit windows)"
+                        });
+                        DrawWrappedLabel(new[]
+                        {
+                            "Cockpit INTERIORS are never exported",
+                            "(they are not part of the flight scene);",
+                            "transparent windows show through to",
+                            "the hull's inner shell."
                         });
 
                         GUILayout.Space(8);
@@ -908,6 +923,7 @@ namespace Kerbal_Glb_Exporter
                 glbExportLights,
                 glbExportNearbyLights,
                 glbEmissiveBoost,
+                glbExportTransparentMaterials,
                 groundMode == GroundMode.OnFloor,
                 recordedAnimations,
                 showShrouds,

@@ -305,13 +305,22 @@ namespace Kerbal_Glb_Exporter
         public int EmissiveTextureIndex = -1;
 
         /// <summary>
+        /// True when the material was detected as GLASS (Unity render queue above
+        /// the opaque Geometry queue) with the transparent-materials export option
+        /// enabled. Such materials export with alphaMode BLEND and a slightly
+        /// translucent base color alpha so Blender shows them as actual glass.
+        /// </summary>
+        public bool IsGlass = false;
+
+        /// <summary>
         /// True when the base color texture kept a non-trivial alpha channel at
-        /// extraction (NOT force-flattened to opaque). Set only for Textures
-        /// Unlimited transparent materials (TU/Transparent/*), whose in-game alpha
-        /// is _Opacity * _Color.a * textureAlpha -- the texture alpha IS the
-        /// transparency. The writer emits alphaMode BLEND for such materials even
-        /// when baseColorFactor alpha is 1, or Blender would ignore the texture's
-        /// alpha and render the part solid.
+        /// extraction (NOT force-flattened to opaque). Set for Textures Unlimited
+        /// transparent materials (TU/Transparent/*), whose in-game alpha is
+        /// _Opacity * _Color.a * textureAlpha -- the texture alpha IS the
+        /// transparency -- and for opt-in glass materials (see IsGlass). The writer
+        /// emits alphaMode BLEND for such materials even when baseColorFactor
+        /// alpha is 1, or Blender would ignore the texture's alpha and render the
+        /// part solid.
         /// </summary>
         public bool BaseColorTextureHasAlpha = false;
 

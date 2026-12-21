@@ -13,6 +13,13 @@ namespace Kerbal_Glb_Exporter
         public float GlbEmissiveBoost = 2f;
 
         /// <summary>
+        /// Export glass/transparent materials (cockpit windows, KSP/Alpha/Cutoff
+        /// cutouts, TU transparent variants) as alphaMode BLEND instead of forcing
+        /// them opaque. See VisualExportOptions.ExportTransparentMaterials.
+        /// </summary>
+        public bool GlbExportTransparentMaterials;
+
+        /// <summary>
         /// Where Y=0 lands in the exported file. The pivot is ALWAYS the craft's
         /// center of mass (the hub carries it); this flag only chooses whether the
         /// LOWEST point sits at Y=0 ("on the floor") or the CoM does (the craft is

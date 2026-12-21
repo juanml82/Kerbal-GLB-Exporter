@@ -23,6 +23,7 @@ namespace Kerbal_Glb_Exporter
             bool glbExportLights,
             bool glbExportNearbyLights,
             float glbEmissiveBoost,
+            bool glbExportTransparentMaterials,
             // Where Y=0 lands (CoM or lowest point). The pivot is always the CoM.
             bool placeLowestPointAtY0,
             List<VisualAnimationClip> recordedAnimations,
@@ -44,6 +45,7 @@ namespace Kerbal_Glb_Exporter
             ctx.GlbExportLights = glbExportLights;
             ctx.GlbExportNearbyLights = glbExportNearbyLights;
             ctx.GlbEmissiveBoost = glbEmissiveBoost;
+            ctx.GlbExportTransparentMaterials = glbExportTransparentMaterials;
             ctx.PlaceLowestPointAtY0 = placeLowestPointAtY0;
             ctx.RecordedAnimations = recordedAnimations ?? new List<VisualAnimationClip>();
             ctx.ShowShrouds = showShrouds;
@@ -350,6 +352,7 @@ namespace Kerbal_Glb_Exporter
             options.ExportLights = ctx.GlbExportLights;
             options.ExportNearbyLights = ctx.GlbExportNearbyLights;
             options.EmissiveBoost = ctx.GlbEmissiveBoost;
+            options.ExportTransparentMaterials = ctx.GlbExportTransparentMaterials;
             options.UseLowestPointAsOrigin = ctx.PlaceLowestPointAtY0;
 
             // Enclosing parts whose toggle is off are removed whole.
