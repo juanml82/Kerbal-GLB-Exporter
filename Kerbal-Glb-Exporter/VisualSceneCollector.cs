@@ -1058,7 +1058,8 @@ namespace Kerbal_Glb_Exporter
                 if (materials != null && sub < materials.Length)
                     mat = materials[sub];
 
-                prim.MaterialIndex = GetMaterialIndex(scene, mat, options, materialCache, textureCache);
+                prim.MaterialIndex = GetMaterialIndex(scene, mat, options, materialCache, textureCache,
+                    fallbackName);
 
                 // Vertex mapping. Unity meshes frequently reuse vertices across submeshes
                 // with different UVs/normal splits; glTF primitives each own their vertex
@@ -1182,7 +1183,8 @@ namespace Kerbal_Glb_Exporter
             Material mat,
             VisualExportOptions options,
             Dictionary<string, int> materialCache,
-            Dictionary<string, int> textureCache)
+            Dictionary<string, int> textureCache,
+            string meshFallbackName = null)
         {
             if (mat == null)
                 return -1;
@@ -1194,8 +1196,32 @@ namespace Kerbal_Glb_Exporter
             if (materialCache.TryGetValue(cacheKey, out existing))
                 return existing;
 
+            // Unity's default name for a material slot without a name is "No Name"
+            // (KSP .mu files often leave these empty -- e.g. the Mk1-3Pod windows).
+            // A "No Name" material is meaningless in Blender, so fall back to the
+            // owning mesh's name (itself falling back to the part name): the user
+            // sees "Mk1-3 [glass]" instead of hunting a "No Name (Instance)".
             VisualMaterial vm = new VisualMaterial();
             vm.Name = mat.name;
+            // Compare after stripping Unity's "(Instance)" clone suffixes: the
+            // runtime name of an unnamed slot is "No Name (Instance)", not
+            // "No Name" (an earlier exact match missed it).
+            string baseName = (vm.Name ?? "").Trim();
+            while (true)
+            {
+                int idx = baseName.LastIndexOf("(Instance)", StringComparison.Ordinal);
+                if (idx < 0)
+                    break;
+                baseName = baseName.Substring(0, idx).Trim();
+            }
+            if (string.IsNullOrEmpty(baseName) || baseName == "No Name")
+            {
+                vm.Name = meshFallbackName;
+                // Last resort: the part-level fallback can also be empty; use
+                // "material" so the GLB never carries a blank material name.
+                if (string.IsNullOrEmpty(vm.Name))
+                    vm.Name = "material";
+            }
 
             // -----------------------------------------------------------------
             // Textures Unlimited detection
