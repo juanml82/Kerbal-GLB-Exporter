@@ -993,6 +993,17 @@ namespace Kerbal_Glb_Exporter
             if (mesh == null)
                 return null;
 
+            // Flag-decal quad: KSP's FlagDecal module draws the flag through a
+            // runtime-generated texture on a dedicated quad transform (the module's
+            // textureQuadName). Flag textures are authored TOP-down (PNG/TGA order)
+            // while every other KSP texture goes through Unity's bottom-up import;
+            // the module compensates in-shader, so the UVs of this quad must NOT get
+            // the standard Unity->glTF V flip or the flag comes out upside down.
+            // The flag's own material is also exempt from the cutout/glass tagging:
+            // it is paint on fabric, not glass.
+            bool isFlagQuad = !string.IsNullOrEmpty(fallbackName) &&
+                fallbackName.IndexOf("Flag", StringComparison.OrdinalIgnoreCase) >= 0;
+
             VisualMesh result = new VisualMesh();
             result.Name = string.IsNullOrEmpty(mesh.name) ? fallbackName : mesh.name;
             result.HasUVs = mesh.uv != null && mesh.uv.Length == mesh.vertexCount;
@@ -1018,6 +1029,7 @@ namespace Kerbal_Glb_Exporter
             // UV emission and must agree with it.
             bool hasUVs = result.HasUVs;
             bool hasNormals = normals != null && normals.Length == vertices.Length;
+            bool flipUVs = !isFlagQuad;
 
             Material[] materials = renderer != null ? renderer.sharedMaterials : null;
             int submeshCount = mesh.subMeshCount;
@@ -1096,9 +1108,9 @@ namespace Kerbal_Glb_Exporter
                 for (int t = 0; t < tris.Length; t += 3)
                 {
                     // Winding reversal for the handedness conversion (see class comment).
-                    int i0 = GetOrAddVertex(vertexMap, outputVertices, tris[t], vertices, uvs, normals, hasUVs, hasNormals, worldOffset);
-                    int i1 = GetOrAddVertex(vertexMap, outputVertices, tris[t + 2], vertices, uvs, normals, hasUVs, hasNormals, worldOffset);
-                    int i2 = GetOrAddVertex(vertexMap, outputVertices, tris[t + 1], vertices, uvs, normals, hasUVs, hasNormals, worldOffset);
+                    int i0 = GetOrAddVertex(vertexMap, outputVertices, tris[t], vertices, uvs, normals, hasUVs, hasNormals, worldOffset, flipUVs);
+                    int i1 = GetOrAddVertex(vertexMap, outputVertices, tris[t + 2], vertices, uvs, normals, hasUVs, hasNormals, worldOffset, flipUVs);
+                    int i2 = GetOrAddVertex(vertexMap, outputVertices, tris[t + 1], vertices, uvs, normals, hasUVs, hasNormals, worldOffset, flipUVs);
 
                     prim.Indices.Add((uint)i0);
                     prim.Indices.Add((uint)i1);
@@ -1128,7 +1140,8 @@ namespace Kerbal_Glb_Exporter
             Vector3[] normals,
             bool hasUVs,
             bool hasNormals,
-            Vector3 worldOffset = default(Vector3))
+            Vector3 worldOffset = default(Vector3),
+            bool flipUVs = true)
         {
             uint existing;
             if (map.TryGetValue(sourceIndex, out existing))
@@ -1148,8 +1161,12 @@ namespace Kerbal_Glb_Exporter
                 // one place every UV passes through. GlbTextureWriter deliberately does
                 // NOT flip the image rows -- flipping both would double-flip and the
                 // texture would come out upside down. See that file's class comment.
+                //
+                // flipUVs=false is the flag-quad exception (see BuildMesh): the
+                // FlagDecal module's runtime texture is authored top-down, so its
+                // quad UVs already match glTF's convention.
                 v.U = uvs[sourceIndex].x;
-                v.V = 1f - uvs[sourceIndex].y;
+                v.V = flipUVs ? 1f - uvs[sourceIndex].y : uvs[sourceIndex].y;
             }
 
             if (hasNormals)
@@ -1572,20 +1589,16 @@ namespace Kerbal_Glb_Exporter
                 }
             }
 
-            // CUTOUT detection (the real stock windows): KSP's alpha-test shaders
-            // (KSP/Alpha/Cutoff, _Cutoff between 0 and 1) punch holes through their
-            // main texture -- that is how the Mk1-3Pod window quad, the flag and
-            // the docking decals work, all sharing one hull texture with alpha
-            // masks. The renderQueue test misses them (alpha-TEST materials can
-            // sit in the Geometry queue) and it false-positives on unrelated
-            // transparent-queue decals. _Cutoff in (0,1) is the signature of a
-            // material whose texture alpha is a CUTOUT: always mark it glass, and
-            // when the transparency toggle is on, preserve the texture alpha so
-            // the holes come through as holes (alphaMode BLEND + MASK-like look).
+            // CUTOUT detection is DISABLED (user decision 2026-12-21): _Cutoff in
+            // (0,1) is common across KSP alpha-test materials (decals, flags, the
+            // hull's own trim), so tagging them "[glass]" mislabeled the flag and
+            // docking decals without reliably identifying the stock windows --
+            // which are cutout quads painted INTO the hull texture, indistinguishable
+            // from other painted trim at the material level. Real window support
+            // would need per-face analysis (a future feature; in Blender the window
+            // faces are easy to select and reassign by hand).
             float cutoff;
-            bool cutout = !isTuTransparent &&
-                GlbTextureWriter.TryGetCutoff(mat, out cutoff) &&
-                cutoff > 0f && cutoff < 1f;
+            bool cutout = false;
 
             // Glass keeps its texture alpha ONLY when the user opted into
             // transparent glass; otherwise it is flattened opaque like any hull.
