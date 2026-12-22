@@ -24,6 +24,13 @@ mod alongside this one -- both can be installed at the same time (different Game
 - **Materials and textures**: base color maps extracted from KSP shaders and embedded as
   PNG inside the .glb (no external files to manage), plus roughness/metallic hints and
   `_MainColor` tinting.
+- **Roughness and normal maps**: per-pixel roughness from KSP's gloss masks (stock
+  `_BumpSpecMap` alpha, or the Textures Unlimited mask alpha) packed into glTF
+  `metallicRoughnessTexture`, and tangent-space normal maps (`_BumpMap`) exported as-is
+  into `normalTexture`, so parts keep their surface detail and per-pixel shine variation
+  in Blender instead of a flat scalar. If a part's normal-map lighting looks inverted,
+  flip the green channel of that map in Blender (the DirectX/OpenGL convention is not
+  auto-detected).
 - **Textures Unlimited support**: when a material is driven by TU, its effective opacity,
   emissive and recoloring are baked into the exported texture instead of the raw shader
   input, so TU camos and transparent panels export with what you actually see in game.

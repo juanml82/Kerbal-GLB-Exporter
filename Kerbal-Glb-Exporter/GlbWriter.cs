@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Text;
+using UnityEngine;
 
 namespace Kerbal_Glb_Exporter
 {
@@ -457,22 +458,27 @@ namespace Kerbal_Glb_Exporter
         }
 
         /// <summary>
-        /// Drops the TEXTURE bindings (base color AND emissive mask) from any material
-        /// that is referenced by a primitive whose mesh has no UV channel. glTF requires
-        /// every texture binding to have a matching TEXCOORD_0 attribute on the
-        /// primitive; assigning such a material to a UV-less mesh makes the whole file
-        /// invalid for strict validators (MESH_PRIMITIVE_TOO_FEW_TEXCOORDS). The material
-        /// keeps its flat colors instead.
+        /// Keeps UV-less primitives legal: glTF requires every texture binding to have
+        /// a matching TEXCOORD_0 attribute on the primitive, and strict validators
+        /// reject a textured material on a UV-less mesh (MESH_PRIMITIVE_TOO_FEW_TEXCOORDS).
         ///
-        /// The emissive mask is sanitized here too: an earlier version only cleared
-        /// BaseColorTextureIndex, so a glow material (emissiveTexture set) shared with a
-        /// UV-less mesh still produced the illegal binding -- the validator flagged it
-        /// per-primitive and Blender's importer could refuse the file.
+        /// This used to STRIP the texture bindings from the whole material -- which
+        /// destroyed textured meshes that merely SHARE the material with a UV-less one
+        /// (the MK2 cockpit: its hull and its IndicatorLights lamp clones shared one
+        /// material, so the hull exported as a flat white shell). It now SPLITS: only
+        /// the UV-less primitives are re-pointed at a texture-free clone, and the
+        /// textured original stays for everyone else.
         /// </summary>
         private static void SanitizeTexturedMaterials(VisualScene scene)
         {
-            // Mark every material used by a UV-less mesh primitive.
-            var badMaterials = new bool[scene.Materials.Count];
+            // SPLIT instead of strip: a material shared between a UV-carrying mesh
+            // and a UV-less one (the MK2 cockpit: hull + UV-less IndicatorLights
+            // lamp clones) used to lose its textures ENTIRELY, rendering the hull
+            // as a flat shell. Now only the UV-less primitives are re-pointed at a
+            // texture-free CLONE of the material; the textured original stays for
+            // everyone else. The clone is appended to scene.Materials, whose index
+            // is exactly its glTF material index (BuildMaterials emits one glTF
+            // material per scene material, in order).
             for (int m = 0; m < scene.Meshes.Count; m++)
             {
                 VisualMesh mesh = scene.Meshes[m];
@@ -482,25 +488,39 @@ namespace Kerbal_Glb_Exporter
                 for (int p = 0; p < mesh.Primitives.Count; p++)
                 {
                     VisualPrimitive prim = mesh.Primitives[p];
-                    if (prim == null || prim.MaterialIndex < 0 || prim.MaterialIndex >= badMaterials.Length)
+                    if (prim == null || prim.MaterialIndex < 0 || prim.MaterialIndex >= scene.Materials.Count)
                         continue;
-                    badMaterials[prim.MaterialIndex] = true;
+
+                    VisualMaterial src = scene.Materials[prim.MaterialIndex];
+                    if (src == null)
+                        continue;
+
+                    // Already texture-free (or never textured): nothing to split.
+                    if (src.BaseColorTextureIndex < 0 && src.EmissiveTextureIndex < 0 &&
+                        src.RoughnessTextureIndex < 0 && src.NormalTextureIndex < 0)
+                        continue;
+
+                    VisualMaterial clone = new VisualMaterial();
+                    clone.Name = src.Name;
+                    clone.R = src.R; clone.G = src.G; clone.B = src.B; clone.A = src.A;
+                    clone.Roughness = src.Roughness;
+                    clone.Metallic = src.Metallic;
+                    clone.ER = src.ER; clone.EG = src.EG; clone.EB = src.EB;
+                    clone.EmissiveStrength = src.EmissiveStrength;
+                    clone.FullBrightEmissive = src.FullBrightEmissive;
+                    clone.IsGlass = src.IsGlass;
+                    clone.IsCutoutGlass = src.IsCutoutGlass;
+                    // All texture bindings deliberately NOT copied: a UV-less
+                    // primitive must not carry any (MESH_PRIMITIVE_TOO_FEW_TEXCOORDS).
+
+                    scene.Materials.Add(clone);
+                    prim.MaterialIndex = scene.Materials.Count - 1;
+
+                    Debug.Log("[KerbalGlbExporter] Split UV-less primitive off material '" +
+                        src.Name + "' into a texture-free clone (mesh '" + mesh.Name + "').");
                 }
             }
-
-            for (int i = 0; i < scene.Materials.Count; i++)
-            {
-                VisualMaterial mat = scene.Materials[i];
-                if (mat == null || !badMaterials[i])
-                    continue;
-
-                if (mat.BaseColorTextureIndex >= 0)
-                    mat.BaseColorTextureIndex = -1;
-                if (mat.EmissiveTextureIndex >= 0)
-                    mat.EmissiveTextureIndex = -1;
-            }
         }
-
         // ---- textures ----------------------------------------------------
 
         private static void BuildTextures(Document doc, BufferWrite bw, VisualScene scene)
@@ -718,6 +738,33 @@ namespace Kerbal_Glb_Exporter
                 }
 
                 material["pbrMetallicRoughness"] = pbr;
+
+                // Roughness map (glTF metallicRoughnessTexture). The spec packs
+                // roughness in the GREEN channel, metallic in BLUE; the collector
+                // built that image from the KSP gloss map's alpha (raw, inverted).
+                // The roughnessFactor above MULTIPLIES the texture, so it stays a
+                // sane fallback (e.g. the TU _Smoothness scalar) rather than 1.0.
+                if (mat.RoughnessTextureIndex >= 0 && mat.RoughnessTextureIndex < doc.Textures.Count)
+                {
+                    pbr["metallicRoughnessTexture"] = new Dictionary<string, object>
+                    {
+                        { "index", mat.RoughnessTextureIndex }
+                    };
+                }
+
+                // Normal map. KSP's _BumpMap is already a tangent-space normal
+                // map, so it is referenced as-is with scale 1.0. greenChannel is
+                // deliberately NOT set: the spec default is true (OpenGL/+Y),
+                // which matches Unity's own import default for bump maps, and a
+                // wrong guess would silently invert lighting on every part.
+                if (mat.NormalTextureIndex >= 0 && mat.NormalTextureIndex < doc.Textures.Count)
+                {
+                    material["normalTexture"] = new Dictionary<string, object>
+                    {
+                        { "index", mat.NormalTextureIndex },
+                        { "scale", 1.0 }
+                    };
+                }
 
                 // Double-sided: KSP parts are frequently single-sided meshes (fairings,
                 // radiators, solar panels) that would show holes from behind. glTF's

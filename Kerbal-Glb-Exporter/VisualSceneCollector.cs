@@ -1516,6 +1516,85 @@ namespace Kerbal_Glb_Exporter
                     vm.EmissiveStrength = Math.Max(1f, options.EmissiveBoost);
             }
 
+            // -----------------------------------------------------------------
+            // Roughness / normal maps (per-pixel gloss and surface detail).
+            //
+            // The scalar roughnessFactor above stays as the fallback and still
+            // MULTIPLIES these maps (glTF semantics), so when no map is found
+            // the material behaves exactly as before.
+            //
+            // ROUGHNESS: KSP keeps per-pixel gloss in a mask texture's ALPHA
+            // channel. Stock Squad shaders use _BumpSpecMap (Squad convention:
+            // RGB specular tint, alpha gloss); TU shaders sample smoothness from
+            // the _MaskTex alpha, or from the DIFFUSE alpha when the
+            // TU_STOCK_SPEC keyword is active. The gloss alpha is inverted
+            // (roughness = 1 - gloss) and packed into a metallicRoughness PNG
+            // (roughness in green per spec) at the source's own resolution,
+            // RAW -- DXT5 alpha noise is real signal, the user filters it in
+            // Blender if they want (user decision 2026-12).
+            //
+            // NORMAL: KSP's _BumpMap is ALREADY a tangent-space normal map (the
+            // shader only unpacks it), so it is exported as-is with scale 1.0.
+            // Green channel convention (DirectX -Y vs OpenGL +Y) is not auto-
+            // detected: export raw, flip in Blender per texture if needed.
+            // -----------------------------------------------------------------
+            {
+                bool tuStockSpec = false;
+                try { tuStockSpec = isTexturesUnlimited && !isTuTransparent && mat.IsKeywordEnabled("TU_STOCK_SPEC"); }
+                catch (Exception) { tuStockSpec = false; }
+
+                GlbTextureWriter.ExtractedTexture? gloss =
+                    GlbTextureWriter.TryExtractRoughness(mat, tuStockSpec, "rough|" + instanceId.ToString());
+                if (gloss.HasValue &&
+                    !GlbTextureWriter.IsPngUniform(gloss.Value.PngBytes))
+                {
+                    byte[] mrPng = GlbTextureWriter.PackMetallicRoughness(
+                        gloss.Value.PngBytes, vm.Metallic);
+                    if (mrPng != null && mrPng.Length > 0)
+                    {
+                        // Keyed by the SOURCE Unity texture: the same gloss map
+                        // backing several material slots is embedded once.
+                        string roughKey = "rougex|" + gloss.Value.SourceInstanceId.ToString();
+                        int roughIndex;
+                        if (!textureCache.TryGetValue(roughKey, out roughIndex))
+                        {
+                            VisualTexture vt = new VisualTexture();
+                            vt.Name = "roughness|" + mat.name;
+                            vt.PngBytes = mrPng;
+                            scene.Textures.Add(vt);
+                            roughIndex = scene.Textures.Count - 1;
+                            textureCache[roughKey] = roughIndex;
+                        }
+                        vm.RoughnessTextureIndex = roughIndex;
+                    }
+                }
+
+                GlbTextureWriter.ExtractedTexture? bump =
+                    GlbTextureWriter.TryExtractNormal(mat, "norm|" + instanceId.ToString());
+                // Content filter: a UNIFORM map (every pixel identical) carries zero
+                // normal information -- it is a placeholder the game keeps in the
+                // _BumpMap slot (KSP Retooled serves readable 4x4 flats that survive
+                // every extraction strategy). Binding one as normalTexture perturbs
+                // the tangent-space framing of every mesh sharing the material (the
+                // "seam" artifact on MK2 fuselages); skipping it is strictly better
+                // than exporting it.
+                if (bump.HasValue && !GlbTextureWriter.IsPngUniform(bump.Value.PngBytes))
+                {
+                    string normKey = "normtex|" + bump.Value.SourceInstanceId.ToString();
+                    int normIndex;
+                    if (!textureCache.TryGetValue(normKey, out normIndex))
+                    {
+                        VisualTexture vt = new VisualTexture();
+                        vt.Name = "normal|" + mat.name;
+                        vt.PngBytes = bump.Value.PngBytes;
+                        scene.Textures.Add(vt);
+                        normIndex = scene.Textures.Count - 1;
+                        textureCache[normKey] = normIndex;
+                    }
+                    vm.NormalTextureIndex = normIndex;
+                }
+            }
+
             // Emissive MASK texture. The in-game shader multiplies the emissive color
             // by this map (cockpit instrument glow, lamp panels); exporting it as the
             // glTF emissiveTexture reproduces that exactly, instead of a uniform
@@ -1612,6 +1691,35 @@ namespace Kerbal_Glb_Exporter
             GlbTextureWriter.ExtractedTexture? extracted =
                 GlbTextureWriter.TryExtract(mat, "tex|" + instanceId.ToString(), opaqueMaterial);
 
+            // Diagnostic: when a material ships WITHOUT any base color texture, log
+            // what the extractor could and could not find. Several parts came out
+            // untextured in KSP Retooled (the MK2 cockpit: its 2048x1024 map was
+            // recovered as a normal/bump texture but the base color path found
+            // nothing); the property names below are what the next fix needs.
+            if (!extracted.HasValue)
+            {
+                System.Text.StringBuilder props = new System.Text.StringBuilder();
+                foreach (string pn in new[] { "_MainTex", "_ColorTexture", "_DiffuseTexture", "_Decal", "_Emissive", "_BumpMap", "_MaskTex" })
+                {
+                    try
+                    {
+                        if (mat.HasProperty(pn))
+                        {
+                            Texture2D t = mat.GetTexture(pn) as Texture2D;
+                            if (t != null)
+                                props.Append(pn).Append("=").Append(t.name)
+                                    .Append("(").Append(t.width).Append("x").Append(t.height).Append(") ");
+                        }
+                    }
+                    catch (Exception)
+                    {
+                        props.Append(pn).Append("=ERR ");
+                    }
+                }
+                Debug.LogWarning("[KerbalGlbExporter] No base color for material '" + mat.name + "': " +
+                    (props.Length > 0 ? props.ToString() : "no known texture properties present"));
+            }
+
             if (extracted.HasValue)
             {
                 // Keyed by the SOURCE Unity texture instance AND the alpha treatment, so
@@ -1657,6 +1765,19 @@ namespace Kerbal_Glb_Exporter
                 int bakedIndex = TryBakeTuRecolor(mat, scene, textureCache, instanceId, ref vm);
                 if (bakedIndex >= 0)
                     vm.BaseColorTextureIndex = bakedIndex;
+
+                // Diagnostic: a TU-recolored material that ends up with NO base
+                // color texture renders as a flat white shell in Blender (the MK2
+                // cockpit case). Log the state so the loss can be traced without
+                // guessing -- the bake path itself logs its own skip/failure
+                // reasons above. NOTE: capture the pre-bake index FIRST; reading
+                // it after the conditional assignment would always compare the
+                // post-bake value against itself.
+                if (vm.BaseColorTextureIndex < 0)
+                {
+                    Debug.LogWarning("[KerbalGlbExporter] Material '" + mat.name + "' (TU recolor) exported " +
+                        "WITHOUT a base color texture (bake returned " + bakedIndex + ")");
+                }
             }
 
             scene.Materials.Add(vm);
@@ -1771,6 +1892,18 @@ namespace Kerbal_Glb_Exporter
             GlbTextureWriter.ExtractedTexture? diffuseTex =
                 GlbTextureWriter.TryExtractProperty(mat, "_MainTex", "bakesrc|" + instanceId.ToString());
 
+            // Diagnostic: log exactly WHICH precondition of the bake failed, so a
+            // material that ships untextured can be traced without guessing (the
+            // MK2 cockpit case: its textures were extracted but the binding was
+            // lost somewhere in this path).
+            if (!anyColor || !maskTex.HasValue || !diffuseTex.HasValue)
+            {
+                Debug.LogWarning("[KerbalGlbExporter] TU recolor bake skipped for '" + mat.name + "': " +
+                    (anyColor ? "" : "no user colors (_MaskColor1..3 all ~0) ") +
+                    (maskTex.HasValue ? "" : "_MaskTex not recoverable ") +
+                    (diffuseTex.HasValue ? "" : "_MainTex not recoverable"));
+            }
+
             if (anyColor && maskTex.HasValue && diffuseTex.HasValue)
             {
                 string bakeKey = "baked|" + instanceId.ToString()
@@ -1781,6 +1914,11 @@ namespace Kerbal_Glb_Exporter
                     maskTex.Value.PngBytes,
                     userColors, norms, detailMult);
 
+                if (bakedPng == null || bakedPng.Length == 0)
+                {
+                    Debug.LogWarning("[KerbalGlbExporter] TU recolor bake FAILED to composite for '" +
+                        mat.name + "' (inputs decoded but BakeRecolorAlbedo returned nothing)");
+                }
                 if (bakedPng != null && bakedPng.Length > 0)
                 {
                     int texIndex;

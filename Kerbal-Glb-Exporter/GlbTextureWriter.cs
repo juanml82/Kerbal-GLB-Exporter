@@ -351,6 +351,15 @@ namespace Kerbal_Glb_Exporter
         /// </summary>
         public static ExtractedTexture? TryExtractProperty(Material material, string propertyName, string cacheKey)
         {
+            return ExtractProperty(material, propertyName, cacheKey);
+        }
+
+        /// <summary>
+        /// Internal extraction by property name, shared by TryExtractProperty and
+        /// the roughness/normal helpers above.
+        /// </summary>
+        private static ExtractedTexture? ExtractProperty(Material material, string propertyName, string cacheKey)
+        {
             if (material == null || string.IsNullOrEmpty(propertyName))
                 return null;
 
@@ -429,6 +438,97 @@ namespace Kerbal_Glb_Exporter
         }
 
         /// <summary>
+        /// Extracts the ROUGHNESS MAP from a Unity material, or null when the
+        /// material has no gloss source or its pixels cannot be recovered.
+        ///
+        /// Where KSP keeps per-pixel gloss varies by shader family:
+        ///   - Textures Unlimited: SMOOTHNESS lives in the alpha of _MaskTex,
+        ///     multiplied by the _Smoothness scalar (handled by the caller).
+        ///     With the TU_STOCK_SPEC keyword the shader reads smoothness from
+        ///     the DIFFUSE alpha instead, so _MainTex is tried first there.
+        ///   - Stock KSP (Squad convention): the gloss map is _BumpSpecMap --
+        ///     RGB specular tint, ALPHA gloss. Some mod shaders use the more
+        ///     explicit _SpecGlossMap name for the same layout.
+        /// The extracted PNG keeps all four channels: the caller packs the
+        /// alpha into a proper metallicRoughness image afterwards.
+        ///
+        /// The TU_STOCK_SPEC branch does NOT apply to TU/Transparent materials:
+        /// their diffuse alpha is genuine TRANSPARENCY (o.Alpha multiplies it),
+        /// so their smoothness still comes from the _MaskTex alpha like any
+        /// other TU opaque variant. The caller passes tuStockSpec=false for them.
+        /// </summary>
+        public static ExtractedTexture? TryExtractRoughness(Material material, bool tuStockSpec, string cacheKey)
+        {
+            if (material == null)
+                return null;
+
+            if (tuStockSpec)
+            {
+                // TU_STOCK_SPEC: smoothness is sampled from the diffuse alpha.
+                ExtractedTexture? diffuseAlpha = ExtractProperty(material, "_MainTex", cacheKey + "|diffuse");
+                if (diffuseAlpha.HasValue)
+                    return diffuseAlpha;
+            }
+
+            string[] candidates = tuStockSpec
+                ? new[] { "_MaskTex" }
+                : new[] { "_BumpSpecMap", "_SpecGlossMap", "_MaskTex" };
+
+            for (int i = 0; i < candidates.Length; i++)
+            {
+                ExtractedTexture? tex = ExtractProperty(material, candidates[i], cacheKey + "|" + candidates[i]);
+                if (tex.HasValue)
+                    return tex.Value;
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// Extracts the NORMAL MAP from a Unity material (_BumpMap in KSP part
+        /// shaders), or null. KSP's bump textures are already tangent-space
+        /// normal maps (the shader just unpacks them), so the pixels are
+        /// exported as-is; the caller only embeds them.
+        /// </summary>
+        public static ExtractedTexture? TryExtractNormal(Material material, string cacheKey)
+        {
+            return ExtractProperty(material, "_BumpMap", cacheKey + "|_BumpMap");
+        }
+
+        /// <summary>
+        /// Packs a gloss-source PNG into a glTF metallicRoughness image:
+        /// roughness = 1 - sourceAlpha in the GREEN channel (per spec),
+        /// metallic = the given scalar in BLUE, occlusion/red left at 255
+        /// (glTF multiplies the red channel by occlusion; 255 = no occlusion).
+        /// The source is re-encoded from its already-decoded pixels at its own
+        /// resolution -- no resampling, no filtering (raw signal, user filters
+        /// in Blender if they want).
+        /// </summary>
+        internal static byte[] PackMetallicRoughness(byte[] sourcePng, float metallicScalar)
+        {
+            if (sourcePng == null)
+                return null;
+
+            Color32[] src;
+            int w;
+            int h;
+            if (!DecodePngToRgba(sourcePng, out src, out w, out h) || w <= 0 || h <= 0)
+                return null;
+
+            // Metallic scalar as a raw data byte (no sRGB involvement).
+            byte metal = (byte)(Clamp01(metallicScalar) * 255f + 0.5f);
+
+            Color32[] output = new Color32[w * h];
+            for (int i = 0; i < output.Length; i++)
+            {
+                // gloss alpha 255 = perfectly smooth -> roughness 0.
+                byte rough = (byte)(255 - src[i].a);
+                output[i] = new Color32(255, rough, metal, 255);
+            }
+
+            return EncodePng(output, w, h);
+        }
+
+        /// <summary>
         /// Core extraction shared by the base-color and emissive paths: recover the
         /// texture's pixels (in-memory read, GPU round-trip, or disk load) and encode
         /// them as PNG. Returns null when nothing recoverable is found.
@@ -441,13 +541,32 @@ namespace Kerbal_Glb_Exporter
             byte[] png = null;
 
             // Strategy 1: the texture is readable in memory (runtime-generated textures,
-            // some mod textures). Encode directly.
-            if (tex.isReadable)
+            // some mod textures). Encode directly -- but ONLY when the pixels are not
+            // all identical AND the texture is a plausible size: KSP Retooled
+            // (Unity 6+) can report isReadable on placeholder textures whose backing
+            // storage was never uploaded, and GetPixels32() then SUCCEEDS with a
+            // uniform fill (observed: a 4x4 flat patch passed off as a part's bump
+            // map, a 2x2 flat patch as its base color). Both failure shapes --
+            // uniform pixels, or an implausibly tiny "texture" -- are exactly what
+            // the GPU round-trip / disk fallbacks exist for, so treat them as "not
+            // recoverable here" and keep trying instead of returning the
+            // placeholder. 8x8 is far below any real KSP part map (smallest stock
+            // maps are 64x64) while still allowing genuine runtime textures.
+            //
+            // NOTE: the size floor alone is NOT sufficient -- KSP Retooled (Unity 6+)
+            // also serves 4x4 "textures" that ARE readable and DO have real (if
+            // degenerate) pixel storage; the guard above only catches the never-uploaded
+            // kind. The remaining defense is the content filter in the collector:
+            // TryExtractNormal/TryExtractRoughness reject uniform or flat maps there,
+            // because a constant map carries zero information and only risks the
+            // tangent-space framing of every mesh that shares the material.
+            if (tex.isReadable && tex.width >= 8 && tex.height >= 8)
             {
                 try
                 {
                     Color32[] px = tex.GetPixels32();
-                    if (px != null && px.Length == tex.width * tex.height)
+                    if (px != null && px.Length == tex.width * tex.height &&
+                        !IsUniform(px))
                         png = EncodePng(px, tex.width, tex.height, forceOpaqueAlpha);
                 }
                 catch (Exception e)
@@ -476,6 +595,51 @@ namespace Kerbal_Glb_Exporter
             result.Name = cacheKey ?? SafeName(tex);
             result.SourceInstanceId = tex.GetInstanceID();
             return result;
+        }
+
+        /// <summary>
+        /// True when a PNG is UNIFORM: every pixel identical. Decodes the image and
+        /// scans it. Used by the collector to reject placeholder maps (a flat
+        /// _BumpMap dummy in KSP Retooled survives every extraction strategy and
+        /// must NOT be bound as a normalTexture). Returns false when the image
+        /// cannot be decoded, so an undecodable map is kept rather than dropped.
+        /// </summary>
+        internal static bool IsPngUniform(byte[] pngBytes)
+        {
+            if (pngBytes == null || pngBytes.Length < 8)
+                return true;
+            try
+            {
+                Color32[] px;
+                int w;
+                int h;
+                if (!DecodePngToRgba(pngBytes, out px, out w, out h))
+                    return false;
+                return IsUniform(px);
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// True when every pixel equals the first one. Used to reject placeholder reads
+        /// (see Strategy 1 in ExtractTexture): a real texture is essentially never
+        /// perfectly uniform, while an unbacked readable texture reads back as a flat
+        /// fill no matter what size it claims.
+        /// </summary>
+        private static bool IsUniform(Color32[] px)
+        {
+            if (px == null || px.Length < 2)
+                return true;
+            Color32 first = px[0];
+            for (int i = 1; i < px.Length; i++)
+            {
+                if (!px[i].Equals(first))
+                    return false;
+            }
+            return true;
         }
 
         // Caches for the GPU round-trip: one shared RenderTexture (resized as needed)

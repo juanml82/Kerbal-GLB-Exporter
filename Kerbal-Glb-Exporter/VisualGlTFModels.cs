@@ -296,6 +296,24 @@ namespace Kerbal_Glb_Exporter
         public int BaseColorTextureIndex = -1;
 
         /// <summary>
+        /// Index into the texture list of the ROUGHNESS MAP, or -1. Packed as a
+        /// glTF metallicRoughnessTexture (roughness in the GREEN channel, per spec);
+        /// the material's roughnessFactor still multiplies it, so the scalar stays
+        /// the fallback when no map could be extracted. Source varies by shader:
+        /// stock KSP uses the alpha of _BumpSpecMap (Squad's gloss map), TU uses
+        /// the alpha of _MaskTex (or of the diffuse in TU_STOCK_SPEC mode).
+        /// </summary>
+        public int RoughnessTextureIndex = -1;
+
+        /// <summary>
+        /// Index into the texture list of the NORMAL MAP, or -1. KSP part shaders
+        /// store tangent-space normals in _BumpMap (the file IS already a normal
+        /// map -- the shader just unpacks it), so the map is exported as-is with
+        /// normalTexture scale 1.0; no conversion.
+        /// </summary>
+        public int NormalTextureIndex = -1;
+
+        /// <summary>
         /// Index into the texture list of the EMISSIVE MASK (the map the in-game
         /// shader multiplies the emissive color by -- cockpit instrument glow, lamp
         /// panels), or -1. Emitted as the glTF material's emissiveTexture: the
