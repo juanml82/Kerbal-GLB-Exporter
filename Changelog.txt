@@ -1,3 +1,21 @@
+0.3.0
+	GLB export now includes per-pixel ROUGHNESS maps: KSP's gloss masks
+	(stock _BumpSpecMap alpha, Textures Unlimited _MaskTex alpha, or the
+	diffuse alpha in TU_STOCK_SPEC mode) are inverted and packed into a
+	glTF metallicRoughnessTexture (roughness in green), so parts keep
+	their per-pixel shine variation instead of a flat scalar.
+	GLB export now includes NORMAL maps: KSP's _BumpMap (already
+	tangent-space) is exported as-is into glTF normalTexture with scale 1.0.
+	Fix: UV-less primitives (effect meshes, indicator lamp clones) no
+	longer strip the textures of every material they SHARE with a textured
+	mesh -- the UV-less primitives are now split onto a texture-free
+	material clone, so textured meshes keep their maps (this was the MK2
+	cockpit exporting as a flat white shell).
+	Fix: placeholder textures from KSP Retooled / Unity 6+ (readable but
+	uniform or implausibly tiny "textures" in texture slots) are rejected
+	during extraction instead of being exported as real maps; uniform
+	gloss/normal maps are also skipped.
+
 0.2.2
 	Fix: exported lights were invisible in Blender; point/spot intensity now
 	compensates KSP's legacy Unity falloff (4*pi*d^2 at the light's range)
